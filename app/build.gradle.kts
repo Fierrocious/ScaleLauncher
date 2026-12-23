@@ -9,8 +9,11 @@ android {
         applicationId = "com.scalelauncher.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
+    }
+    signingConfigs {
+        getByName("debug") { storeFile = file("debug.keystore") }
     }
     buildFeatures { aidl = true }
     compileOptions {

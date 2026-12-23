@@ -4,6 +4,12 @@ import android.os.Build
 
 /** ADB shell commands for each Android version. Only the Android 14+ path has been tried on a phone. */
 object GameCommands {
+    /** Android 12 and 13 only accept 30% and up. */
+    val minPercent: Int get() = if (Build.VERSION.SDK_INT >= 34) 10 else 30
+
+    /** Closes cached background apps. Apps in use and foreground services are left alone. */
+    val boost = listOf("am", "kill-all")
+
     fun apply(pkg: String, percent: Int): List<List<String>> {
         if (percent >= 100) return reset(pkg)
         val ratio = (percent / 100.0).toString()

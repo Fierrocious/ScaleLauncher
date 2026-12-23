@@ -15,6 +15,19 @@ import android.os.IBinder
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams
 import android.widget.Button
+import android.widget.Switch
+import android.widget.SeekBar
+import android.widget.ListView
+import android.widget.GridLayout
+import android.widget.EditText
+import android.widget.BaseAdapter
+import android.view.ViewGroup
+import android.view.View
+import android.text.TextWatcher
+import android.text.Editable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.Color
+import android.app.Dialog
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -27,6 +40,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("games", MODE_PRIVATE) }
     private lateinit var list: LinearLayout
     private var shell: IShell? = null
+    private lateinit var status: TextView
 
     private val serviceArgs by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, ShellService::class.java.name))
@@ -35,9 +49,9 @@ class MainActivity : Activity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             shell = IShell.Stub.asInterface(binder)
-            toast("Shizuku connected")
+            toast("Shizuku connected"); showStatus()
         }
-        override fun onServiceDisconnected(name: ComponentName) { shell = null }
+        override fun onServiceDisconnected(name: ComponentName) { shell = null; showStatus() }
     }
     private val binderReceived = Shizuku.OnBinderReceivedListener { connectShizuku(false) }
     private val permissionResult = Shizuku.OnRequestPermissionResultListener { _, result ->
@@ -46,17 +60,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            setPadding(32, 32, 32, 32)
-            addView(button("Add game") { pickGame() })
-            addView(button("Connect Shizuku") { connectShizuku(true) })
-            addView(button("Setup guide") { showGuide() })
-            addView(ScrollView(context).apply { addView(list) })
-        }
-        setContentView(root)
+        buildScreen()
         Shizuku.addRequestPermissionResultListener(permissionResult)
         Shizuku.addBinderReceivedListenerSticky(binderReceived)
         refresh()
@@ -79,6 +83,56 @@ class MainActivity : Activity() {
         Shizuku.bindUserService(serviceArgs, connection)
     }
 
+    private fun Int.dp() = (this * resources.displayMetrics.density).toInt()
+
+    private fun glass(fill: Int = 0x1FFFFFFF, radius: Int = 22) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = radius.dp().toFloat()
+        setStroke(1.dp(), 0x40FFFFFF)
+    }
+
+    private fun label(value: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+    }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun full(top: Int = 10) = LinearLayout.LayoutParams(
+        LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT
+    ).apply { topMargin = top.dp() }
+
+    private val backdrop get() = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(0xFF1B1140.toInt(), 0xFF0B1B33.toInt(), 0xFF06303A.toInt())
+    )
+
+    private fun buildScreen() {
+        val content = column().apply { setPadding(18.dp(), 18.dp(), 18.dp(), 18.dp()) }
+        content.addView(label("ScaleLauncher", 28f))
+        status = label("", 14f)
+        status.setPadding(14.dp(), 12.dp(), 14.dp(), 12.dp())
+        status.background = glass()
+        status.setOnClickListener { connectShizuku(true) }
+        content.addView(status, full(12))
+        content.addView(button("＋  Add game") { pickGame() }, full())
+        content.addView(button("?  Setup guide") { showGuide() }, full())
+        list = column()
+        content.addView(list, full(16))
+        val scroll = ScrollView(this).apply { addView(content) }
+        setContentView(LinearLayout(this).apply {
+            fitsSystemWindows = true
+            background = backdrop
+            addView(scroll, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        })
+        showStatus()
+    }
+
+    private fun showStatus() {
+        status.text = if (shell != null) "🟢  Shizuku connected" else "🔴  Not connected. Tap to connect Shizuku."
+    }
+
     private fun launcherApps(): List<ResolveInfo> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return packageManager.queryIntentActivities(intent, 0)
@@ -88,61 +142,152 @@ class MainActivity : Activity() {
 
     private fun added(): Set<String> = prefs.getStringSet("added", emptySet())!!.toSet()
 
+    private class App(val pkg: String, val name: String, val isGame: Boolean, val info: ResolveInfo)
+
     private fun pickGame() {
-        val apps = launcherApps()
+        val all = launcherApps()
             .filter { it.activityInfo.packageName !in added() }
-            .sortedWith(compareBy<ResolveInfo> {
-                it.activityInfo.applicationInfo.category != ApplicationInfo.CATEGORY_GAME
-            }.thenBy { it.loadLabel(packageManager).toString().lowercase() })
-        val labels = apps.map {
-            val game = it.activityInfo.applicationInfo.category == ApplicationInfo.CATEGORY_GAME
-            it.loadLabel(packageManager).toString() + if (game) "" else " (not marked as game)"
-        }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Add game").setItems(labels) { _, i ->
-            prefs.edit().putStringSet("added", added() + apps[i].activityInfo.packageName).apply()
+            .map {
+                App(
+                    it.activityInfo.packageName,
+                    it.loadLabel(packageManager).toString(),
+                    it.activityInfo.applicationInfo.category == ApplicationInfo.CATEGORY_GAME,
+                    it
+                )
+            }
+            .sortedWith(compareBy<App> { !it.isGame }.thenBy { it.name.lowercase() })
+        var shown = all
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = shown.size
+            override fun getItem(position: Int) = shown[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val app = shown[position]
+                return LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(8.dp(), 10.dp(), 8.dp(), 10.dp())
+                    addView(ImageView(context).apply {
+                        setImageDrawable(app.info.loadIcon(packageManager))
+                    }, 48.dp(), 48.dp())
+                    addView(column().apply {
+                        setPadding(14.dp(), 0, 0, 0)
+                        addView(label(app.name, 16f))
+                        addView(label(if (app.isGame) "Game" else "App (may not support scaling)", 12f, Color.LTGRAY))
+                    })
+                }
+            }
+        }
+        val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        val search = EditText(this).apply {
+            hint = "Search games"
+            setSingleLine()
+        }
+        val results = ListView(this).apply { this.adapter = adapter }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                shown = all.filter { it.name.contains(s?.toString().orEmpty().trim(), ignoreCase = true) }
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        results.setOnItemClickListener { _, _, position, _ ->
+            prefs.edit().putStringSet("added", added() + shown[position].pkg).apply()
+            dialog.dismiss()
             refresh()
-        }.show()
+        }
+        dialog.setContentView(column().apply {
+            fitsSystemWindows = true
+            background = backdrop
+            addView(search, full())
+            addView(results, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        })
+        dialog.show()
     }
 
     private fun refresh() {
         list.removeAllViews()
         val installed = launcherApps().associateBy { it.activityInfo.packageName }
-        for (pkg in added().sorted()) {
-            val info = installed[pkg] ?: continue
-            val percent = prefs.getInt(pkg, 100)
-            val header = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 32, 0, 0)
-                addView(ImageView(context).apply { setImageDrawable(info.loadIcon(packageManager)) }, 96, 96)
-                addView(TextView(context).apply {
-                    text = "  " + info.loadLabel(packageManager)
-                    textSize = 18f
-                })
-            }
-            val row = LinearLayout(this).apply {
-                val weight = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-                addView(button(if (percent >= 100) "Full" else "$percent%") { pickScale(pkg) }, weight)
-                addView(button("Play") { play(pkg) }, LinearLayout.LayoutParams(weight))
-                addView(button("Remove") { remove(pkg) }, LinearLayout.LayoutParams(weight))
-            }
-            list.addView(header)
-            list.addView(row)
+        val games = added().filter { it in installed }.sorted()
+        if (games.isEmpty()) {
+            list.addView(label("No games yet. Tap Add game.", 15f, Color.LTGRAY))
+            return
         }
+        val grid = GridLayout(this).apply { columnCount = 2 }
+        for (pkg in games) {
+            val info = installed.getValue(pkg)
+            val percent = prefs.getInt(pkg, 100)
+            val name = info.loadLabel(packageManager).toString()
+            val tile = column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = glass()
+                setPadding(12.dp(), 18.dp(), 12.dp(), 16.dp())
+                addView(ImageView(context).apply {
+                    setImageDrawable(info.loadIcon(packageManager))
+                }, 72.dp(), 72.dp())
+                addView(label(name, 15f).apply {
+                    gravity = Gravity.CENTER
+                    setLines(2)
+                }, full(8))
+                val boosted = if (prefs.getBoolean("boost:$pkg", false)) "  ⚡" else ""
+                addView(label("$percent%$boosted", 13f, 0xFF80DEEA.toInt()).apply {
+                    gravity = Gravity.CENTER
+                }, full(4))
+                setOnClickListener { showGame(pkg, name) }
+            }
+            grid.addView(tile, GridLayout.LayoutParams(
+                GridLayout.spec(GridLayout.UNDEFINED),
+                GridLayout.spec(GridLayout.UNDEFINED, 1f)
+            ).apply {
+                width = 0
+                setMargins(6.dp(), 6.dp(), 6.dp(), 6.dp())
+            })
+        }
+        list.addView(grid, full(0))
     }
 
-    private fun pickScale(pkg: String) {
-        val values = intArrayOf(100, 90, 80, 70, 60, 50)
-        val labels = values.map { if (it == 100) "Full (reset)" else "$it%" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Resolution").setItems(labels) { _, i ->
-            prefs.edit().putInt(pkg, values[i]).apply()
-            refresh()
-        }.show()
+    private fun showGame(pkg: String, name: String) {
+        val min = GameCommands.minPercent
+        var percent = prefs.getInt(pkg, 100).coerceIn(min, 100)
+        val value = label("", 22f)
+        fun update() { value.text = if (percent == 100) "Full resolution" else "$percent% resolution" }
+        update()
+        val slider = SeekBar(this).apply {
+            this.max = (100 - min) / 5
+            progress = (percent - min) / 5
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, step: Int, fromUser: Boolean) {
+                    percent = min + step * 5
+                    update()
+                }
+                override fun onStartTrackingTouch(bar: SeekBar) {}
+                override fun onStopTrackingTouch(bar: SeekBar) {}
+            })
+        }
+        val booster = Switch(this).apply {
+            text = "⚡ Booster: close cached background apps"
+            isChecked = prefs.getBoolean("boost:$pkg", false)
+        }
+        val box = column().apply {
+            setPadding(24.dp(), 12.dp(), 24.dp(), 0)
+            addView(value)
+            addView(slider, full())
+            addView(label("Below 30% is experimental and can be unreadable or ignored.", 12f, Color.LTGRAY), full(4))
+            addView(booster, full(16))
+        }
+        fun save() = prefs.edit().putInt(pkg, percent).putBoolean("boost:$pkg", booster.isChecked).apply()
+        AlertDialog.Builder(this).setTitle(name).setView(box)
+            .setPositiveButton("Play") { _, _ -> save(); refresh(); play(pkg) }
+            .setNeutralButton("Remove") { _, _ -> remove(pkg) }
+            .setNegativeButton("Save") { _, _ -> save(); refresh() }
+            .show()
     }
 
-    /** Applies the chosen scale (if connected), then opens the game. */
+    /** Applies the chosen settings (if connected), then opens the game. */
     private fun play(pkg: String) {
-        val percent = prefs.getInt(pkg, 100)
-        val commands = GameCommands.apply(pkg, percent)
+        val boost = prefs.getBoolean("boost:$pkg", false)
+        val commands = GameCommands.apply(pkg, prefs.getInt(pkg, 100)) +
+            if (boost) listOf(GameCommands.boost) else emptyList()
         if (shell == null) {
             AlertDialog.Builder(this)
                 .setTitle("Shizuku not connected")
@@ -157,7 +302,7 @@ class MainActivity : Activity() {
 
     private fun remove(pkg: String) {
         fun forget() {
-            prefs.edit().putStringSet("added", added() - pkg).remove(pkg).apply()
+            prefs.edit().putStringSet("added", added() - pkg).remove(pkg).remove("boost:$pkg").apply()
             refresh()
         }
         if (shell != null) runShell(GameCommands.reset(pkg), pkg) { forget() }
@@ -197,28 +342,45 @@ class MainActivity : Activity() {
     }
 
     private fun showGuide() {
-        AlertDialog.Builder(this).setTitle("Setup guide").setMessage(
-            """
-            FIRST
-            Settings > About phone, tap the build number 7 times. Then open Developer options.
+        val text = """
+            WHAT YOU NEED
+            • Android 12 or newer (10% to 25% needs Android 14+)
+            • The Shizuku app
+            • For the PC method: a computer, a USB data cable and Android SDK Platform-Tools
 
-            SHIZUKU (no PC needed)
-            1. Install the Shizuku app.
-            2. Turn on Wireless debugging in Developer options (needs Wi-Fi; internet is not required).
-            3. In Shizuku, tap Pairing, then in Wireless debugging tap "Pair device with pairing code". Enter the code in the Shizuku notification.
-            4. Tap Start in Shizuku.
-            5. Come back here, tap Connect Shizuku and allow it.
-            Start Shizuku again after each reboot.
+            STEP 1: DEVELOPER OPTIONS (once)
+            Settings > About phone > tap the build number 7 times.
 
-            PC (ADB)
-            1. Get Android SDK Platform-Tools and unzip it.
-            2. Turn on USB debugging and connect the phone.
-            3. Open PowerShell in that folder and run: .\adb devices
-            4. Here, tap Play, then Copy PC commands, send them to your PC and run them.
+            STEP 2: START SHIZUKU (after every reboot)
 
-            Some games ignore resolution scaling.
-            """.trimIndent()
-        ).setPositiveButton("OK", null).show()
+            A) With a PC, one command
+            1. In Developer options, turn on USB debugging.
+            2. Connect the phone and allow the prompt.
+            3. In Shizuku, find "Start by connecting to a computer" and view the command.
+            4. In PowerShell, inside the platform-tools folder, run that command, typing .\adb in place of adb.
+            5. You can unplug the cable. Leave USB debugging on.
+
+            B) Without a PC (Wi-Fi must be connected)
+            1. In Shizuku, choose Wireless debugging > Pairing and follow its steps.
+            2. Tap Start.
+
+            STEP 3: CONNECT
+            Tap the red status bar here and allow access.
+
+            PLAYING
+            Add game > tap its tile > choose resolution > Play.
+            The game restarts so the setting can apply.
+            To undo, set 100% and tap Play, or tap Remove.
+
+            GOOD TO KNOW
+            • Some games ignore scaling.
+            • Booster frees memory. It does not overclock, so gains may be small.
+        """.trimIndent()
+        val view = ScrollView(this).apply {
+            addView(label(text, 15f).apply { setPadding(24.dp(), 12.dp(), 24.dp(), 12.dp()) })
+        }
+        AlertDialog.Builder(this).setTitle("Setup guide").setView(view)
+            .setPositiveButton("OK", null).show()
     }
 
     private fun copy(text: String) {
@@ -229,6 +391,10 @@ class MainActivity : Activity() {
 
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
         text = label
+        isAllCaps = false
+        textSize = 16f
+        setTextColor(Color.WHITE)
+        background = glass(0x33FFFFFF)
         setOnClickListener { action() }
     }
 
