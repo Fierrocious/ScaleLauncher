@@ -1,5 +1,5 @@
 /*
- * ScaleLauncher, Copyright (c) 2026 Fierrocious (JBF). All rights reserved.
+ * ScaleLauncher, Copyright (c) 2026 Jed Bryan Fierro. All rights reserved.
  * Free to share unmodified. Not for sale. Ask the author before modifying. See LICENSE.txt.
  */
 package com.scalelauncher.app
@@ -18,6 +18,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.app.AlertDialog
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -403,26 +404,80 @@ class MainActivity : Activity() {
     }
 
     private fun showSettings() {
-        val pages = listOf<Pair<String, () -> Unit>>(
-            "Theme" to ::themePage, "Design" to ::designPage, "Animations" to ::animationPage,
-            "FPS meter" to ::meterPage, "Crosshair" to ::crosshairPage, "Floating window" to ::floatingPage,
-            "Maintenance" to ::maintenancePage, "What's new" to ::newsPage,
-            "About the author" to ::aboutPage, "Terms" to ::termsPage
+        val pages = listOf<Triple<String, Int, () -> Unit>>(
+            Triple("Theme", R.drawable.tile_theme, ::themePage),
+            Triple("Design", R.drawable.tile_design, ::designPage),
+            Triple("Animations", R.drawable.tile_motion, ::animationPage),
+            Triple("FPS meter", R.drawable.tile_meter, ::meterPage),
+            Triple("Crosshair", R.drawable.tile_cross, ::crosshairPage),
+            Triple("Floating assistant", R.drawable.tile_bolt, ::floatingPage),
+            Triple("Backup", R.drawable.tile_backup, ::backupPage),
+            Triple("Maintenance", R.drawable.tile_tools, ::maintenancePage),
+            Triple("About the author", R.drawable.tile_author, ::aboutPage),
+            Triple("Terms", R.drawable.tile_terms, ::termsPage)
         )
         val open = pages.firstOrNull { it.first == settingsPage }
         if (open == null) {
-            pages.forEach { (name, _) ->
-                page.addView(button("$name  ›") {
-                    settingsPage = name
-                    showPage()
-                }, full(8))
+            pages.chunked(2).forEach { pair ->
+                val row = LinearLayout(this)
+                pair.forEach { (name, icon, _) ->
+                    val tile = column().apply {
+                        gravity = Gravity.CENTER
+                        background = box()
+                        setPadding(8.dp(), 18.dp(), 8.dp(), 14.dp())
+                        addView(ImageView(context).apply {
+                            setImageResource(icon)
+                            setColorFilter(cyan)
+                        }, 36.dp(), 36.dp())
+                        addView(label(name, 14f).apply {
+                            gravity = Gravity.CENTER
+                            setLines(2)
+                        }, full(8))
+                        pressable(this) {
+                            settingsPage = name
+                            showPage()
+                        }
+                    }
+                    row.addView(tile, share())
+                }
+                page.addView(row, full(8))
             }
         } else {
-            page.addView(button("‹  Back") {
+            page.addView(button("‹  Settings") {
                 settingsPage = ""
                 showPage()
             }, full(10))
-            open.second()
+            page.addView(heading(open.first.uppercase()), full(12))
+            open.third()
+        }
+    }
+
+    private fun backupPage() {
+        section("SAVE OR MOVE YOUR SETTINGS", "Export saves your app settings and per-game settings to the Downloads folder. Copy that file to another phone and import it there.")
+        page.addView(button("Export to Downloads", true) {
+            runCatching { Backup.export(this, prefs) }
+                .onSuccess { message("SAVED", "Downloads/$it") }
+                .onFailure { message("EXPORT FAILED", it.message ?: "Unknown error") }
+        }, full(10))
+        page.addView(button("Import a backup file") {
+            val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            startActivityForResult(pick, 7)
+        }, full(8))
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != 7 || resultCode != RESULT_OK || uri == null) return
+        message("IMPORT", "This replaces your current settings. Tip: use Reset all games first.", "Import") {
+            runCatching { Backup.import(this, prefs, uri) }
+                .onSuccess {
+                    toast("Settings imported")
+                    recreate()
+                }
+                .onFailure { message("IMPORT FAILED", it.message ?: "That file could not be read") }
         }
     }
 
@@ -502,47 +557,17 @@ class MainActivity : Activity() {
     }
 
     private fun floatingPage() {
-        page.addView(heading("SHOW THE JBF BUTTON"), full(16))
-        page.addView(choices(listOf("Disable all", "Chosen games", "All games"), prefs.getInt("floatMode", 0), 1) {
-            prefs.edit().putInt("floatMode", it).apply()
-            root.post { showPage() }
-        }, full(4))
-        if (prefs.getInt("floatMode", 0) == 1) {
-            added().mapNotNull { apps[it] }.sortedBy { it.name.lowercase() }.forEach { app ->
-                page.addView(toggle(app.name, prefs.getBoolean("float:${app.pkg}", false)) {
-                    prefs.edit().putBoolean("float:${app.pkg}", it).apply()
-                }, full(8))
-            }
-        }
-        val sample = Floating.bubble(this, prefs)
         val stage = FrameLayout(this).apply { background = box(Color.parseColor("#333844")) }
-        stage.addView(sample, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        page.addView(stage, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 100.dp()).apply { topMargin = 16.dp() })
+        page.addView(stage, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 110.dp()).apply { topMargin = 12.dp() })
         fun redraw() {
+            val side = Floating.bubblePixels(this, prefs)
             stage.removeAllViews()
-            stage.addView(Floating.bubble(this, prefs),
-                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            stage.addView(Floating.bubble(this, prefs), FrameLayout.LayoutParams(side, side, Gravity.CENTER))
         }
+        redraw()
         setting("Size", "bubbleSize", 36, 80, 48) { redraw() }
         setting("Opacity % (30 is the lowest)", "bubbleOpacity", 30, 100, 90) { redraw() }
-
-        page.addView(heading("SET FOR ALL GAMES"), full(20))
-        page.addView(button("Turn FPS meter on or off for all") { forAll("meter") }, full(6))
-        page.addView(button("Turn crosshair on or off for all") { forAll("cross") }, full(8))
-        section("IN GAME", "Tap JBF to open the menu, drag it to move it. Changes can apply to this game or all games. Resolution and FPS limit need a game restart.")
-    }
-
-    private fun forAll(key: String) {
-        val games = added()
-        if (games.isEmpty()) {
-            toast("Add a game first")
-            return
-        }
-        val on = !games.all { prefs.getBoolean("$key:$it", false) }
-        val edit = prefs.edit()
-        games.forEach { edit.putBoolean("$key:$it", on) }
-        edit.apply()
-        toast(if (on) "Turned on for all games" else "Turned off for all games")
+        section("HOW TO USE", "Turn on the floating assistant inside a game's settings. While playing, tap the floating assistant to open its panel, or drag it to move it. Resolution and FPS limit changes need Apply, which restarts the game.")
     }
 
     private fun maintenancePage() {
@@ -561,17 +586,12 @@ class MainActivity : Activity() {
         }, full(8))
     }
 
-    private fun newsPage() {
-        section("VERSION 3.0", "• JBF floating window with force stop\n• FPS meter details: CPU, GPU, battery temperature\n• Settings split into pages\n• Faster game list\n• New designs, accent colors and logo\n• Hot phone warning")
-        section("VERSION 2.0", "Walkthrough, reset options, favorites, sorting, crosshair.")
-    }
-
     private fun aboutPage() {
-        section("ABOUT", "ScaleLauncher 3.0\nAuthor: Fierrocious (JBF)\nWorks offline. No root.")
+        section("ABOUT", "ScaleLauncher 3.8\nAuthor: Jed Bryan Fierro\nWorks offline. No root.")
     }
 
     private fun termsPage() {
-        section("TERMS", "Free app. NOT FOR SALE.\nYou may share unmodified copies at no charge.\nYou need permission from Fierrocious (JBF), the author, before modifying it.\nIf you use an AI tool on this app: please contact the author for permission first.")
+        section("TERMS", "Free app. NOT FOR SALE.\nYou may share unmodified copies at no charge.\nYou need permission from Jed Bryan Fierro, the author, before modifying it.\nIf you use an AI tool on this app: please contact the author for permission first.")
     }
 
     private fun setting(title: String, key: String, min: Int, max: Int, start: Int, changed: () -> Unit) {
@@ -855,16 +875,14 @@ class MainActivity : Activity() {
         content.addView(cross, full(8))
         val favorite = toggle("★ Favorite", prefs.getBoolean("fav:$pkg", false)) {}
         content.addView(favorite, full(8))
-        val floating = toggle("JBF floating window", prefs.getBoolean("float:$pkg", false)) {}
-        if (prefs.getInt("floatMode", 0) != 2) content.addView(floating, full(8))
+        val floating = toggle("Floating assistant", prefs.getBoolean("float:$pkg", false)) {}
+        content.addView(floating, full(8))
 
         fun save() {
             prefs.edit().putInt(pkg, percent).putInt("fps:$pkg", fps)
                 .putInt("preset:$pkg", preset).putBoolean("meter:$pkg", meter.isChecked)
                 .putBoolean("cross:$pkg", cross.isChecked).putBoolean("fav:$pkg", favorite.isChecked)
                 .putBoolean("float:$pkg", floating.isChecked).apply()
-            // Turning it on for one game switches the feature to chosen games.
-            if (floating.isChecked && prefs.getInt("floatMode", 0) == 0) prefs.edit().putInt("floatMode", 1).apply()
             showPage()
         }
         val dialog = sheet(content)

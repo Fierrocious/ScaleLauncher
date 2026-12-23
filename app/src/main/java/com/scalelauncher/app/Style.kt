@@ -14,8 +14,8 @@ class Style(
 
     companion object {
         val all = listOf(
-            Style("Default", listOf("#07070F", "#141426", "#F2F4FF", "#9AA0C3", "#00F5FF", "#FF2BD6"),
-                listOf("#EEF1FA", "#FFFFFF", "#14142B", "#565B7A", "#007C89", "#B8008F"),
+            Style("Default", listOf("#060606", "#141011", "#FFF3F3", "#B59A9C", "#FF2A36", "#7A1018"),
+                listOf("#F8F3F3", "#FFFFFF", "#1C0E10", "#6E5457", "#C40D1C", "#E2A9AE"),
                 listOf(18, 2, 18, 2), true, true),
             Style("Futuristic", listOf("#030B14", "#0C1C2E", "#E8F6FF", "#86A6C0", "#3DFFB0", "#4DA3FF"),
                 listOf("#EAF5FB", "#FFFFFF", "#082033", "#4D6578", "#007A4D", "#1463C2"),

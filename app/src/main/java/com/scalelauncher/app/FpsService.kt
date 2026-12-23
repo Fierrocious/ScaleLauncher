@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.graphics.Typeface
+import android.widget.ImageView
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -25,18 +27,22 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
 
-/** In-game overlays: FPS panel, crosshair and the JBF floating window. */
+/** In-game overlays: FPS panel, crosshair and the floating assistant. */
 class FpsService : Service() {
     private var panel: TextView? = null
     private var cross: CrosshairView? = null
-    private var bubble: TextView? = null
+    private var bubble: View? = null
     private var menu: View? = null
-    private var readout: TextView? = null
+    private var warning: TextView? = null
+    private var gauges: List<Gauge> = emptyList()
+    private var cpuNow: Int? = null
+    private var gpuNow: Int? = null
+    private var tempNow: Float? = null
+    private var ramNow = 0L
     private val main = Handler(Looper.getMainLooper())
     private val prefs: SharedPreferences by lazy { getSharedPreferences("games", MODE_PRIVATE) }
     private val windows by lazy { getSystemService(WindowManager::class.java) }
     private var pkg = ""
-    private var statsText = "Reading..."
     @Volatile private var generation = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -92,7 +98,8 @@ class FpsService : Service() {
 
     /** Lets a view be dragged, remembers its place, and reports a plain tap or a long press. */
     private fun draggable(view: View, key: String, startX: Int, startY: Int, tap: () -> Unit, hold: () -> Unit) {
-        val place = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT).apply {
+        val side = if (key == "bubble") Floating.bubblePixels(this, prefs) else WindowManager.LayoutParams.WRAP_CONTENT
+        val place = params(side, side).apply {
             gravity = Gravity.TOP or Gravity.START
             x = prefs.getInt("${key}X", startX)
             y = prefs.getInt("${key}Y", startY)
@@ -168,132 +175,192 @@ class FpsService : Service() {
         bubble = view
     }
 
-    private fun closeMenu() {
-        menu?.let { windows.removeView(it) }
+    private val calm get() = prefs.getBoolean("calm", false)
+
+    private fun closeMenu(animated: Boolean = false) {
+        val view = menu ?: return
         menu = null
-        readout = null
+        gauges = emptyList()
+        warning = null
+        if (animated && !calm) {
+            view.animate().translationX(-dp(320).toFloat()).alpha(0f).setDuration(180)
+                .withEndAction { windows.removeView(view) }.start()
+        } else windows.removeView(view)
     }
 
     private fun toggleMenu() {
-        if (menu != null) closeMenu() else openMenu()
+        if (menu != null) closeMenu(true) else openMenu()
+    }
+
+    private fun card(fill: String, line: String, radius: Int = 14) = GradientDrawable().apply {
+        setColor(Color.parseColor(fill))
+        cornerRadii = floatArrayOf(1f, 1f, .2f, .2f, 1f, 1f, .2f, .2f).map { it * dp(radius) }.toFloatArray()
+        setStroke(dp(1), Color.parseColor(line))
+    }
+
+    private fun words(value: String, size: Float, color: String = "#FFFFFF") = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(Color.parseColor(color))
+        gravity = Gravity.CENTER
+    }
+
+    /** A square button with an icon. [state] returns the small text and whether it is lit. */
+    private fun tile(icon: Int, name: String, state: () -> Pair<String, Boolean>, action: () -> Unit): View {
+        val image = ImageView(this).apply { setImageResource(icon) }
+        val title = words(name, 11f)
+        val value = words("", 10f, "#D9A6AA")
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(10), dp(4), dp(8))
+            addView(image, dp(24), dp(24))
+            addView(title)
+            addView(value)
+        }
+        fun paint() {
+            val (label, lit) = state()
+            value.text = label
+            view.background = if (lit) card("#FF7A0F18", "#FF2A36") else card("#FF191215", "#FF46242A")
+        }
+        paint()
+        view.setOnClickListener {
+            if (!calm) {
+                view.scaleX = 0.92f
+                view.scaleY = 0.92f
+                view.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+            }
+            action()
+            paint()
+        }
+        return view
     }
 
     private fun openMenu() {
         closeMenu()
-        val everyGame = prefs.getBoolean("applyAll", false)
-        fun targets() = if (prefs.getBoolean("applyAll", false))
-            prefs.getStringSet("added", emptySet())!! + pkg else setOf(pkg)
-        fun redraw() = main.post {
-            rebuild()
-            openMenu()
-        }
-
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
-        fun row(value: String, action: (TextView) -> Unit) {
-            val item = TextView(this).apply {
-                text = value
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#26263F"))
-                    cornerRadius = dp(10).toFloat()
-                }
-                setOnClickListener { action(this) }
-            }
-            column.addView(item, LinearLayout.LayoutParams(dp(236), WindowManager.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(6) })
-        }
-        fun flip(name: String, key: String) {
-            val on = prefs.getBoolean("$key:$pkg", false)
-            row("$name: ${if (on) "ON" else "OFF"}") {
-                val edit = prefs.edit()
-                targets().forEach { edit.putBoolean("$key:$it", !on) }
-                edit.apply()
-                redraw()
-            }
-        }
+        column.addView(words("FLOATING ASSISTANT", 13f, "#FF2A36").apply {
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            letterSpacing = 0.15f
+        })
+        val rings = listOf(Gauge(this, "CPU"), Gauge(this, "GPU"), Gauge(this, "BATTERY"), Gauge(this, "FREE RAM"))
+        val ringRow = LinearLayout(this)
+        rings.forEach { ringRow.addView(it, LinearLayout.LayoutParams(0, dp(70), 1f)) }
+        column.addView(ringRow)
+        val hot = words("Phone is hot. Lower the resolution or take a break.", 11f, "#FFB347")
+        hot.visibility = View.GONE
+        column.addView(hot)
 
-        val info = TextView(this).apply {
-            text = statsText
-            textSize = 13f
-            setTextColor(Color.parseColor("#00E5FF"))
-        }
-        column.addView(info)
-        readout = info
+        val tiles = mutableListOf<View>()
+        fun flag(key: String) = prefs.getBoolean("$key:$pkg", false)
+        fun onOff(on: Boolean) = (if (on) "On" else "Off") to on
+        fun flip(key: String) = prefs.edit().putBoolean("$key:$pkg", !flag(key)).apply()
 
-        row("Changes apply to: ${if (everyGame) "ALL GAMES" else "THIS GAME"}") {
-            prefs.edit().putBoolean("applyAll", !everyGame).apply()
-            redraw()
+        tiles += tile(R.drawable.tile_meter, "FPS meter", { onOff(flag("meter")) }) {
+            flip("meter")
+            if (flag("meter")) showPanel() else {
+                panel?.let { windows.removeView(it) }
+                panel = null
+            }
         }
-        flip("FPS meter", "meter")
-        row("Meter details: ${if (Floating.detailed(prefs)) "DETAILED" else "FPS ONLY"}") {
+        tiles += tile(R.drawable.tile_gauge, "Meter info", {
+            (if (Floating.detailed(prefs)) "Detailed" else "FPS only") to Floating.detailed(prefs)
+        }) {
             val on = !Floating.detailed(prefs)
             prefs.edit().putBoolean("showCpu", on).putBoolean("showGpu", on).putBoolean("showTemp", on).apply()
-            redraw()
         }
-        flip("Crosshair", "cross")
-
+        tiles += tile(R.drawable.tile_cross, "Crosshair", { onOff(flag("cross")) }) {
+            flip("cross")
+            if (flag("cross")) showCrosshair() else {
+                cross?.let { windows.removeView(it) }
+                cross = null
+            }
+        }
         if (GameCommands.scalingSupported && Floating.isGame(this, pkg)) {
-            val percent = prefs.getInt(pkg, 100)
-            row("Resolution: $percent%  (tap to change)") {
+            tiles += tile(R.drawable.tile_screen, "Resolution", { "${prefs.getInt(pkg, 100)}%" to (prefs.getInt(pkg, 100) < 100) }) {
                 val steps = listOf(100, 85, 70, 60, 50, 40).filter { it >= GameCommands.minPercent }
-                val next = steps.firstOrNull { it < percent } ?: 100
-                val edit = prefs.edit()
-                targets().forEach { edit.putInt(it, next) }
-                edit.apply()
-                redraw()
+                val percent = prefs.getInt(pkg, 100)
+                prefs.edit().putInt(pkg, steps.firstOrNull { it < percent } ?: 100).apply()
             }
             if (GameCommands.fpsSupported) {
-                val fps = prefs.getInt("fps:$pkg", 0)
-                row("FPS limit: ${if (fps == 0) "OFF" else "$fps"}") {
+                tiles += tile(R.drawable.tile_limit, "FPS limit", {
+                    val fps = prefs.getInt("fps:$pkg", 0)
+                    (if (fps == 0) "Off" else "$fps") to (fps > 0)
+                }) {
                     val limits = listOf(0, 30, 60, 90, 120)
-                    val next = limits[(limits.indexOf(fps) + 1) % limits.size]
-                    val edit = prefs.edit()
-                    targets().forEach { edit.putInt("fps:$it", next) }
-                    edit.apply()
-                    redraw()
+                    val next = limits[(limits.indexOf(prefs.getInt("fps:$pkg", 0)) + 1) % limits.size]
+                    prefs.edit().putInt("fps:$pkg", next).apply()
                 }
             }
-            row("Apply and restart game") { restartGame() }
-        }
-        row("Free up memory") {
-            shellWork("Cached apps closed") { it.run(GameCommands.freeMemory.toTypedArray()) }
+            tiles += tile(R.drawable.tile_restart, "Apply", { "Restarts game" to false }) { restartGame() }
         }
         var armed = false
-        row("Force stop game") { button ->
-            if (!armed) {
-                armed = true
-                button.text = "Tap again to force stop"
-            } else {
-                shellWork("Game stopped") {
-                    it.run(arrayOf("am", "force-stop", pkg))
-                    main.post { stopSelf() }
-                }
+        tiles += tile(R.drawable.tile_stop, "Force stop", { (if (armed) "Tap again" else "Close game") to armed }) {
+            if (!armed) armed = true else shellWork("Game stopped") {
+                it.run(arrayOf("am", "force-stop", pkg))
+                main.post { stopSelf() }
             }
         }
-        row("Turn floating window off") {
-            prefs.edit().putInt("floatMode", 0).apply()
+        tiles += tile(R.drawable.tile_off, "Turn off", { "Assistant" to false }) {
+            prefs.edit().putBoolean("float:$pkg", false).apply()
             main.post { rebuild() }
         }
-        row("Close menu") { closeMenu() }
+        tiles += tile(R.drawable.tile_bolt, "Close", { "Panel" to false }) { closeMenu(true) }
 
-        val scroll = ScrollView(this).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F20D0D18"))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#FF2BD6"))
+        tiles.chunked(3).forEachIndexed { index, chunk ->
+            val row = LinearLayout(this)
+            chunk.forEach { view ->
+                row.addView(view, LinearLayout.LayoutParams(0, dp(78), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
             }
-            alpha = prefs.getInt("bubbleOpacity", 90).coerceIn(30, 100) / 100f
-            addView(column)
+            repeat(3 - chunk.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
+            column.addView(row)
+            if (!calm) {
+                row.alpha = 0f
+                row.translationX = -dp(40).toFloat()
+                row.animate().alpha(1f).translationX(0f).setStartDelay(90L + index * 50L).setDuration(200).start()
+            }
         }
-        val height = (resources.displayMetrics.heightPixels * 0.8).toInt()
-        windows.addView(scroll, params(dp(260), height).apply { gravity = Gravity.CENTER })
+
+        // Always fully solid, whatever the opacity of the round button.
+        val scroll = ScrollView(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#FF050304"), Color.parseColor("#FF1A0709"))
+            ).apply {
+                cornerRadii = floatArrayOf(0f, 0f, 1f, 1f, 1f, 1f, 0f, 0f).map { it * dp(22) }.toFloatArray()
+                setStroke(dp(2), Color.parseColor("#FF2A36"))
+            }
+            addView(column)
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_OUTSIDE) closeMenu(true)
+                false
+            }
+        }
+        val place = params(
+            dp(300), WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        ).apply { gravity = Gravity.START }
+        windows.addView(scroll, place)
         menu = scroll
+        gauges = rings
+        warning = hot
+        showReadings()
+        if (!calm) {
+            scroll.translationX = -dp(300).toFloat()
+            scroll.animate().translationX(0f).setDuration(220).start()
+        }
+    }
+
+    private fun showReadings() {
+        if (gauges.size < 4) return
+        gauges[0].set(cpuNow?.let { "$it%" } ?: "n/a", (cpuNow ?: 0) / 100f)
+        gauges[1].set(gpuNow?.let { "$it%" } ?: "n/a", (gpuNow ?: 0) / 100f)
+        gauges[2].set(tempNow?.let { "$it°C" } ?: "n/a", (tempNow ?: 0f) / 50f)
+        gauges[3].set("${ramNow}MB", ramNow / 4096f)
+        warning?.visibility = if ((tempNow ?: 0f) >= 43f) View.VISIBLE else View.GONE
     }
 
     /** Runs a Shizuku command off the main thread and says how it went. */
@@ -341,7 +408,6 @@ class FpsService : Service() {
             var inFront: Boolean? = null
             var average: Int? = null
             var extra = ""
-            var hot = false
             var seen = false
             var away = 0
             var tick = 0
@@ -374,10 +440,10 @@ class FpsService : Service() {
                         if (prefs.getBoolean("showGpu", false)) parts += "GPU ${gpu?.let { "$it%" } ?: "n/a"}"
                         if (prefs.getBoolean("showTemp", false)) parts += "BAT ${temp?.let { "$it°C" } ?: "n/a"}"
                         extra = parts.joinToString("  ")
-                        hot = temp != null && temp >= 43f
-                        statsText = "CPU ${cpu?.let { "$it%" } ?: "n/a"}   GPU ${gpu?.let { "$it%" } ?: "n/a"}\n" +
-                            "Battery ${temp?.let { "$it°C" } ?: "n/a"}   Free RAM ${stats.freeRamMb()} MB" +
-                            if (hot) "\nPhone is hot: lower resolution or take a break." else ""
+                        cpuNow = cpu
+                        gpuNow = gpu
+                        tempNow = temp
+                        ramNow = stats.freeRamMb()
                     }
                     val front = inFront
                     val text = extra
@@ -388,7 +454,7 @@ class FpsService : Service() {
                         cross?.visibility = visibility
                         bubble?.visibility = visibility
                         if (front == false) closeMenu()
-                        readout?.text = statsText
+                        showReadings()
                         panel?.let {
                             it.visibility = visibility
                             OverlayLook.meter(it, prefs, value, text)

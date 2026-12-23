@@ -9,8 +9,8 @@ android {
         applicationId = "com.scalelauncher.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "3.0"
+        versionCode = 9
+        versionName = "3.8"
     }
     signingConfigs {
         getByName("debug") {
