@@ -14,11 +14,11 @@ object OverlayLook {
     private fun color(prefs: SharedPreferences, key: String, fallback: Int) =
         Color.parseColor(OVERLAY_COLORS[prefs.getInt(key, fallback)].second)
 
-    fun meter(view: TextView, prefs: SharedPreferences, value: Int?) {
+    fun meter(view: TextView, prefs: SharedPreferences, value: Int?, extra: String = "") {
         val density = view.resources.displayMetrics.density
         val tint = color(prefs, "meterColor", 0)
         val number = value?.toString() ?: "--"
-        val text = SpannableString("$number FPS")
+        val text = SpannableString("$number FPS" + if (extra.isEmpty()) "" else "\n$extra")
         text.setSpan(RelativeSizeSpan(0.6f), number.length, text.length, 0)
         view.text = text
         view.textSize = prefs.getInt("panel", 14).toFloat()

@@ -28,7 +28,19 @@ class Style(
                 listOf(6, 6, 6, 6), false, false),
             Style("Sunset", listOf("#160A14", "#291523", "#FFF1EC", "#C7A0AA", "#FFB057", "#FF5C8A"),
                 listOf("#FFF5EF", "#FFFFFF", "#2B1420", "#76525C", "#B35300", "#C4245A"),
-                listOf(28, 28, 28, 28), true, false)
+                listOf(28, 28, 28, 28), true, false),
+            Style("Matrix", listOf("#020A04", "#0A1A0E", "#E4FFE8", "#7FAE88", "#39FF6A", "#1FA34A"),
+                listOf("#F0FAF2", "#FFFFFF", "#0B2412", "#48694F", "#0F7A32", "#4C9A62"),
+                listOf(4, 4, 4, 4), true, true),
+            Style("Ocean", listOf("#041421", "#0B2336", "#EAF7FF", "#8FB0C4", "#35C8FF", "#2E7FB8"),
+                listOf("#EEF8FD", "#FFFFFF", "#0A2536", "#4A6A7D", "#0670A8", "#5AA9D0"),
+                listOf(20, 20, 20, 20), true, false),
+            Style("Crimson", listOf("#120508", "#220C12", "#FFECEF", "#C4959E", "#FF4D67", "#B3243B"),
+                listOf("#FFF2F4", "#FFFFFF", "#2D0B12", "#7A4A53", "#B3112F", "#D9667A"),
+                listOf(2, 18, 2, 18), true, true),
+            Style("Gold", listOf("#0E0B04", "#1D180A", "#FFF8E6", "#B9AC85", "#FFCC33", "#A8841C"),
+                listOf("#FCF8EC", "#FFFFFF", "#2A220A", "#6D6140", "#856300", "#C3A243"),
+                listOf(12, 12, 12, 12), true, false)
         )
     }
 }

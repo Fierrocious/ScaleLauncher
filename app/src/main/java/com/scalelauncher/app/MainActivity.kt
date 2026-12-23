@@ -51,12 +51,14 @@ private const val PC_STEPS = "Turn on USB debugging and connect the cable. In Sh
     "under \"Start by connecting to a computer\". Run it in PowerShell (not CMD) from the platform-tools " +
     "folder, typing .\\adb instead of adb."
 private const val PHONE_STEPS = "With Wi-Fi connected, turn on Wireless debugging. In Shizuku tap Pairing, then Start."
+private var appCache: Map<String, App> = emptyMap()
 private val PRESETS = listOf("Standard", "Performance", "Max", "Battery saver")
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("games", MODE_PRIVATE) }
     private var apps: Map<String, App> = emptyMap()
     private var tab = 0
+    private var settingsPage = ""
     private lateinit var root: FrameLayout
     private lateinit var page: LinearLayout
     private var status: TextView? = null
@@ -75,13 +77,20 @@ class MainActivity : Activity() {
             else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                 Configuration.UI_MODE_NIGHT_YES
         }
-    private val style get() = Style.all[prefs.getInt("style", 0)]
+    private val style get() = Style.all[prefs.getInt("style", 0).coerceIn(0, Style.all.lastIndex)]
     private fun tone(i: Int) = Color.parseColor(style.colors(dark)[i])
     private val bg get() = tone(0)
     private val card get() = tone(1)
     private val ink get() = tone(2)
     private val muted get() = tone(3)
-    private val cyan get() = tone(4)
+    private val cyan: Int
+        get() {
+            val pick = prefs.getInt("accent", 0)
+            if (pick == 0) return tone(4)
+            val color = Color.parseColor(OVERLAY_COLORS[pick - 1].second)
+            // Darken bright accents on light backgrounds so text stays readable.
+            return if (dark) color else Color.rgb(Color.red(color) / 2, Color.green(color) / 2, Color.blue(color) / 2)
+        }
     private val pink get() = tone(5)
     private val calm get() = prefs.getBoolean("calm", false)
     private val face get() = if (style.mono) Typeface.MONOSPACE else Typeface.SANS_SERIF
@@ -151,6 +160,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tab = savedInstanceState?.getInt("tab") ?: 0
+        settingsPage = savedInstanceState?.getString("settings") ?: ""
         buildScreen()
         Shell.onChange = { runOnUiThread { showStatus() } }
         Shizuku.addRequestPermissionResultListener(permissionResult)
@@ -165,6 +175,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("tab", tab)
+        outState.putString("settings", settingsPage)
         super.onSaveInstanceState(outState)
     }
 
@@ -180,6 +191,14 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (tab == 2 && settingsPage.isNotEmpty()) {
+            settingsPage = ""
+            showPage()
+        } else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
     override fun onDestroy() {
         Shell.onChange = null
         Shizuku.removeBinderDeadListener(binderDead)
@@ -188,16 +207,36 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    /** Loads names and icons once, off the main thread. */
+    /** Shows added games first, then scans the other apps in the background. */
     private fun loadApps() {
+        apps = appCache
+        showPage()
+        val wanted = added()
         thread {
+            if (apps.isEmpty()) {
+                val first = wanted.mapNotNull { pkg ->
+                    runCatching {
+                        val info = packageManager.getApplicationInfo(pkg, 0)
+                        App(pkg, info.loadLabel(packageManager).toString(),
+                            info.category == ApplicationInfo.CATEGORY_GAME, info.loadIcon(packageManager))
+                    }.getOrNull()
+                }.associateBy { it.pkg }
+                runOnUiThread {
+                    if (apps.isEmpty()) {
+                        apps = first
+                        showPage()
+                    }
+                }
+            }
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val old = appCache
             val found = packageManager.queryIntentActivities(intent, 0)
                 .filter { it.activityInfo.packageName != packageName }
                 .distinctBy { it.activityInfo.packageName }
                 .map {
-                    App(
-                        it.activityInfo.packageName,
+                    val pkg = it.activityInfo.packageName
+                    old[pkg] ?: App(
+                        pkg,
                         it.loadLabel(packageManager).toString(),
                         it.activityInfo.applicationInfo.category == ApplicationInfo.CATEGORY_GAME,
                         it.loadIcon(packageManager)
@@ -205,8 +244,10 @@ class MainActivity : Activity() {
                 }
                 .associateBy { it.pkg }
             runOnUiThread {
+                val changed = found.keys != apps.keys
+                appCache = found
                 apps = found
-                showPage()
+                if (changed && tab == 0) showPage()
             }
         }
     }
@@ -222,6 +263,7 @@ class MainActivity : Activity() {
             listOf("Games", "Guide", "Settings").forEachIndexed { i, name ->
                 tabs.addView(button(name, tab == i) {
                     tab = i
+                    settingsPage = ""
                     drawTabs()
                     showPage()
                 }, share())
@@ -361,6 +403,30 @@ class MainActivity : Activity() {
     }
 
     private fun showSettings() {
+        val pages = listOf<Pair<String, () -> Unit>>(
+            "Theme" to ::themePage, "Design" to ::designPage, "Animations" to ::animationPage,
+            "FPS meter" to ::meterPage, "Crosshair" to ::crosshairPage, "Floating window" to ::floatingPage,
+            "Maintenance" to ::maintenancePage, "What's new" to ::newsPage,
+            "About the author" to ::aboutPage, "Terms" to ::termsPage
+        )
+        val open = pages.firstOrNull { it.first == settingsPage }
+        if (open == null) {
+            pages.forEach { (name, _) ->
+                page.addView(button("$name  ›") {
+                    settingsPage = name
+                    showPage()
+                }, full(8))
+            }
+        } else {
+            page.addView(button("‹  Back") {
+                settingsPage = ""
+                showPage()
+            }, full(10))
+            open.second()
+        }
+    }
+
+    private fun themePage() {
         page.addView(heading("THEME"), full(16))
         val row = LinearLayout(this)
         listOf("Device", "Dark", "Light").forEachIndexed { i, name ->
@@ -370,15 +436,28 @@ class MainActivity : Activity() {
             }, share())
         }
         page.addView(row, full(8))
+    }
+
+    private fun designPage() {
         page.addView(heading("DESIGN"), full(20))
         page.addView(choices(Style.all.map { it.name }, prefs.getInt("style", 0), 3) {
             prefs.edit().putInt("style", it).apply()
             root.post { recreate() }
         }, full(4))
+        page.addView(heading("ACCENT COLOR"), full(20))
+        page.addView(choices(listOf("Design") + OVERLAY_COLORS.map { it.first }, prefs.getInt("accent", 0), 3) {
+            prefs.edit().putInt("accent", it).apply()
+            root.post { recreate() }
+        }, full(4))
+    }
+
+    private fun animationPage() {
         page.addView(toggle("Reduce animations", calm) {
             prefs.edit().putBoolean("calm", it).apply()
         }, full(12))
+    }
 
+    private fun meterPage() {
         page.addView(heading("FPS METER"), full(20))
         val sample = label("", 14f)
         fun preview() = OverlayLook.meter(sample, prefs, 60)
@@ -388,6 +467,16 @@ class MainActivity : Activity() {
         setting("Opacity %", "meterOpacity", 20, 100, 90) { preview() }
         colorChoice("meterColor", 0) { preview() }
 
+        page.addView(heading("DETAILS"), full(20))
+        listOf("showCpu" to "CPU usage", "showGpu" to "GPU usage", "showTemp" to "Battery temperature").forEach { (key, name) ->
+            page.addView(toggle(name, prefs.getBoolean(key, false)) {
+                prefs.edit().putBoolean(key, it).apply()
+            }, full(8))
+        }
+        page.addView(label("All off shows FPS only. CPU and GPU need Shizuku; some phones show n/a.", 12f, muted), full(8))
+    }
+
+    private fun crosshairPage() {
         page.addView(heading("CROSSHAIR"), full(20))
         page.addView(label("Turn it on per game. Some games forbid overlays, so check their rules.", 12f, muted), full(4))
         val cross = CrosshairView(this)
@@ -410,7 +499,53 @@ class MainActivity : Activity() {
         setting("Move left / right", "crossX", -100, 100, 0) {}
         setting("Move up / down", "crossY", -100, 100, 0) {}
         colorChoice("crossColor", 1) { redraw() }
+    }
 
+    private fun floatingPage() {
+        page.addView(heading("SHOW THE JBF BUTTON"), full(16))
+        page.addView(choices(listOf("Disable all", "Chosen games", "All games"), prefs.getInt("floatMode", 0), 1) {
+            prefs.edit().putInt("floatMode", it).apply()
+            root.post { showPage() }
+        }, full(4))
+        if (prefs.getInt("floatMode", 0) == 1) {
+            added().mapNotNull { apps[it] }.sortedBy { it.name.lowercase() }.forEach { app ->
+                page.addView(toggle(app.name, prefs.getBoolean("float:${app.pkg}", false)) {
+                    prefs.edit().putBoolean("float:${app.pkg}", it).apply()
+                }, full(8))
+            }
+        }
+        val sample = Floating.bubble(this, prefs)
+        val stage = FrameLayout(this).apply { background = box(Color.parseColor("#333844")) }
+        stage.addView(sample, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        page.addView(stage, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 100.dp()).apply { topMargin = 16.dp() })
+        fun redraw() {
+            stage.removeAllViews()
+            stage.addView(Floating.bubble(this, prefs),
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        setting("Size", "bubbleSize", 36, 80, 48) { redraw() }
+        setting("Opacity % (30 is the lowest)", "bubbleOpacity", 30, 100, 90) { redraw() }
+
+        page.addView(heading("SET FOR ALL GAMES"), full(20))
+        page.addView(button("Turn FPS meter on or off for all") { forAll("meter") }, full(6))
+        page.addView(button("Turn crosshair on or off for all") { forAll("cross") }, full(8))
+        section("IN GAME", "Tap JBF to open the menu, drag it to move it. Changes can apply to this game or all games. Resolution and FPS limit need a game restart.")
+    }
+
+    private fun forAll(key: String) {
+        val games = added()
+        if (games.isEmpty()) {
+            toast("Add a game first")
+            return
+        }
+        val on = !games.all { prefs.getBoolean("$key:$it", false) }
+        val edit = prefs.edit()
+        games.forEach { edit.putBoolean("$key:$it", on) }
+        edit.apply()
+        toast(if (on) "Turned on for all games" else "Turned off for all games")
+    }
+
+    private fun maintenancePage() {
         page.addView(heading("MAINTENANCE"), full(20))
         page.addView(button("Reset all games") {
             message("RESET ALL", "Restores resolution, FPS limit and preset for every game, and turns battery saver off. Your game list stays.", "Reset all") { resetAll() }
@@ -424,9 +559,18 @@ class MainActivity : Activity() {
                 recreate()
             }
         }, full(8))
+    }
 
-        section("WHAT'S NEW IN 2.0", "Walkthrough, reconnect help, reset options, favorites and sorting, new designs, faster FPS meter, crosshair, and apps that are not games can be removed.")
-        section("ABOUT", "ScaleLauncher 2.0\nAuthor: Fierrocious (JBF)\nWorks offline. No root.")
+    private fun newsPage() {
+        section("VERSION 3.0", "• JBF floating window with force stop\n• FPS meter details: CPU, GPU, battery temperature\n• Settings split into pages\n• Faster game list\n• New designs, accent colors and logo\n• Hot phone warning")
+        section("VERSION 2.0", "Walkthrough, reset options, favorites, sorting, crosshair.")
+    }
+
+    private fun aboutPage() {
+        section("ABOUT", "ScaleLauncher 3.0\nAuthor: Fierrocious (JBF)\nWorks offline. No root.")
+    }
+
+    private fun termsPage() {
         section("TERMS", "Free app. NOT FOR SALE.\nYou may share unmodified copies at no charge.\nYou need permission from Fierrocious (JBF), the author, before modifying it.\nIf you use an AI tool on this app: please contact the author for permission first.")
     }
 
@@ -520,7 +664,7 @@ class MainActivity : Activity() {
         fun clear() {
             val edit = prefs.edit().remove("saverByUs")
             games.forEach { pkg ->
-                listOf("", "fps:", "preset:", "meter:", "cross:", "compiled:").forEach { edit.remove(it + pkg) }
+                listOf("", "fps:", "preset:", "meter:", "cross:", "float:", "compiled:").forEach { edit.remove(it + pkg) }
             }
             edit.apply()
             showPage()
@@ -711,11 +855,16 @@ class MainActivity : Activity() {
         content.addView(cross, full(8))
         val favorite = toggle("★ Favorite", prefs.getBoolean("fav:$pkg", false)) {}
         content.addView(favorite, full(8))
+        val floating = toggle("JBF floating window", prefs.getBoolean("float:$pkg", false)) {}
+        if (prefs.getInt("floatMode", 0) != 2) content.addView(floating, full(8))
 
         fun save() {
             prefs.edit().putInt(pkg, percent).putInt("fps:$pkg", fps)
                 .putInt("preset:$pkg", preset).putBoolean("meter:$pkg", meter.isChecked)
-                .putBoolean("cross:$pkg", cross.isChecked).putBoolean("fav:$pkg", favorite.isChecked).apply()
+                .putBoolean("cross:$pkg", cross.isChecked).putBoolean("fav:$pkg", favorite.isChecked)
+                .putBoolean("float:$pkg", floating.isChecked).apply()
+            // Turning it on for one game switches the feature to chosen games.
+            if (floating.isChecked && prefs.getInt("floatMode", 0) == 0) prefs.edit().putInt("floatMode", 1).apply()
             showPage()
         }
         val dialog = sheet(content)
@@ -738,6 +887,13 @@ class MainActivity : Activity() {
         if (preset == 3) commands += GameCommands.batterySaverOn
         else if (preset == 0 && prefs.getBoolean("saverByUs", false)) commands += GameCommands.batterySaverOff
 
+        // Nothing to change (for example a normal app): just open it, with any overlays.
+        if (Shell.service == null && commands.isEmpty()) {
+            val wanted = prefs.getBoolean("meter:$pkg", false) || prefs.getBoolean("cross:$pkg", false) ||
+                Floating.enabled(prefs, pkg)
+            if (!wanted || startOverlay(pkg)) open(pkg)
+            return
+        }
         if (Shell.service == null) {
             Shell.connect(false)
             message("NOT CONNECTED",
@@ -747,7 +903,9 @@ class MainActivity : Activity() {
         }
         val meter = prefs.getBoolean("meter:$pkg", false)
         val crosshair = prefs.getBoolean("cross:$pkg", false)
-        if (meter || crosshair) commands += listOf("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
+        val floating = Floating.enabled(prefs, pkg)
+        val overlays = meter || crosshair || floating
+        if (overlays) commands += listOf("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
 
         showLaunch(app)
         val started = System.currentTimeMillis()
@@ -763,7 +921,7 @@ class MainActivity : Activity() {
             }
             val wait = (900 - (System.currentTimeMillis() - started)).coerceAtLeast(0)
             root.postDelayed({
-                val ready = if (meter || crosshair) startOverlay(pkg, meter, crosshair) else {
+                val ready = if (overlays) startOverlay(pkg) else {
                     stopService(Intent(this, FpsService::class.java))
                     true
                 }
@@ -777,14 +935,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startOverlay(pkg: String, meter: Boolean, cross: Boolean): Boolean {
+    private fun startOverlay(pkg: String): Boolean {
         if (!Settings.canDrawOverlays(this)) {
             toast("Allow \"display over other apps\", then press Play again")
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return false
         }
-        startForegroundService(Intent(this, FpsService::class.java).putExtra("pkg", pkg)
-            .putExtra("meter", meter).putExtra("cross", cross))
+        startForegroundService(Intent(this, FpsService::class.java).putExtra("pkg", pkg))
         return true
     }
 
@@ -819,7 +976,7 @@ class MainActivity : Activity() {
         fun forget() {
             prefs.edit().putStringSet("added", added() - pkg).remove(pkg).remove("fps:$pkg")
                 .remove("preset:$pkg").remove("meter:$pkg").remove("compiled:$pkg")
-                .remove("cross:$pkg").remove("fav:$pkg").remove("last:$pkg").remove("plays:$pkg").apply()
+                .remove("cross:$pkg").remove("float:$pkg").remove("fav:$pkg").remove("last:$pkg").remove("plays:$pkg").apply()
             showPage()
         }
         val service = Shell.service

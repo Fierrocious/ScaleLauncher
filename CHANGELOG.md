@@ -1,4 +1,6 @@
 # Version notes
+## 3.0
+JBF floating window, detailed FPS meter, settings pages, faster game list, new designs and logo.
 ## 2.0
 Reset app, setup path choice, faster FPS meter, Android 10+ install, fix for removing apps that are not games.
 ## 0.4 (not released)
