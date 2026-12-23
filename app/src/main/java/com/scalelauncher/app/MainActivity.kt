@@ -191,10 +191,6 @@ class MainActivity : Activity() {
     private fun buildScreen() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
-        val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        window.insetsController?.setSystemBarsAppearance(if (dark) 0 else lightBars, lightBars)
-
         page = column().apply { setPadding(16.dp(), 16.dp(), 16.dp(), 16.dp()) }
         val tabs = LinearLayout(this).apply { setPadding(12.dp(), 8.dp(), 12.dp(), 10.dp()) }
         fun drawTabs() {
@@ -219,6 +215,10 @@ class MainActivity : Activity() {
             addView(body)
         }
         setContentView(root)
+        // Must come after setContentView: before it the window has no view and this crashes.
+        val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(if (dark) 0 else lightBars, lightBars)
     }
 
     private fun showPage() {
@@ -330,7 +330,7 @@ class MainActivity : Activity() {
             prefs.edit().putInt("panel", 10 + it * 2).apply()
             preview(10 + it * 2)
         }, full(8))
-        section("ABOUT", "ScaleLauncher 0.3.1\nAuthor: Bryan Fierro\nWorks offline. No root.")
+        section("ABOUT", "ScaleLauncher 0.3.2\nAuthor: Bryan Fierro\nWorks offline. No root.")
     }
 
     private fun slider(steps: Int, start: Int, changed: (Int) -> Unit) = SeekBar(this).apply {
