@@ -1,5 +1,6 @@
 package com.scalelauncher.app
 
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.widget.ImageView
@@ -34,6 +36,8 @@ class FpsService : Service() {
     private var bubble: View? = null
     private var menu: View? = null
     private var warning: TextView? = null
+    private var monitor: FpsMonitor? = null
+    private var sweep: ValueAnimator? = null
     private var gauges: List<Gauge> = emptyList()
     private var cpuNow: Int? = null
     private var gpuNow: Int? = null
@@ -49,7 +53,7 @@ class FpsService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val target = intent?.getStringExtra("pkg")
-        if (target == null || intent?.action == "stop") {
+        if (target == null || intent?.action == "stop" || !Official.allowed(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -93,7 +97,9 @@ class FpsService : Service() {
         removeViews()
         if (prefs.getBoolean("meter:$pkg", false)) showPanel()
         if (prefs.getBoolean("cross:$pkg", false)) showCrosshair()
-        if (Floating.enabled(prefs, pkg)) showBubble()
+        if (Floating.enabled(prefs, pkg)) {
+            if (prefs.getInt("assistantStyle", 0) == 1) showSidebar() else showBubble()
+        }
     }
 
     /** Lets a view be dragged, remembers its place, and reports a plain tap or a long press. */
@@ -169,17 +175,67 @@ class FpsService : Service() {
         cross = view
     }
 
+    /** A slim tab on the left edge: tap or swipe right to open, drag up or down to move. */
+    private fun showSidebar() {
+        val accent = Look.accent(prefs, true)
+        val view = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(accent)
+                cornerRadii = floatArrayOf(0f, 0f, 1f, 1f, 1f, 1f, 0f, 0f).map { it * dp(10) }.toFloatArray()
+            }
+            alpha = prefs.getInt("bubbleOpacity", 90).coerceIn(30, 100) / 100f
+            // Keeps the system back gesture from taking over the tab.
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                v.systemGestureExclusionRects = listOf(Rect(0, 0, v.width, v.height))
+            }
+        }
+        val place = params(dp(14), dp(prefs.getInt("bubbleSize", 48) + 40)).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = prefs.getInt("sideY", dp(160))
+        }
+        var originY = 0
+        var touchX = 0f
+        var touchY = 0f
+        view.setOnTouchListener { _, event ->
+            val right = event.rawX - touchX
+            val down = event.rawY - touchY
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    originY = place.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                }
+                MotionEvent.ACTION_MOVE -> if (Math.abs(down) > dp(12) && Math.abs(down) > Math.abs(right)) {
+                    place.y = originY + down.toInt()
+                    windows.updateViewLayout(view, place)
+                }
+                MotionEvent.ACTION_UP -> {
+                    prefs.edit().putInt("sideY", place.y).apply()
+                    val tapped = Math.abs(right) < dp(12) && Math.abs(down) < dp(12)
+                    if (tapped || right > dp(24)) openMenu()
+                }
+            }
+            true
+        }
+        windows.addView(view, place)
+        bubble = view
+    }
+
     private fun showBubble() {
         val view = Floating.bubble(this, prefs)
         draggable(view, "bubble", 0, dp(200), { toggleMenu() }, {})
         bubble = view
     }
 
-    private val calm get() = prefs.getBoolean("calm", false)
+    private val calm get() = Motion.level(prefs) == 2
 
     private fun closeMenu(animated: Boolean = false) {
         val view = menu ?: return
         menu = null
+        monitor = null
+        sweep?.cancel()
+        sweep = null
         gauges = emptyList()
         warning = null
         if (animated && !calm) {
@@ -192,11 +248,13 @@ class FpsService : Service() {
         if (menu != null) closeMenu(true) else openMenu()
     }
 
-    private fun card(fill: String, line: String, radius: Int = 14) = GradientDrawable().apply {
-        setColor(Color.parseColor(fill))
-        cornerRadii = floatArrayOf(1f, 1f, .2f, .2f, 1f, 1f, .2f, .2f).map { it * dp(radius) }.toFloatArray()
-        setStroke(dp(1), Color.parseColor(line))
-    }
+    private val accent get() = Look.accent(prefs, true)
+
+    private fun card(lit: Boolean) = Look.box(
+        prefs, resources.displayMetrics.density,
+        if (lit) Look.mix(accent, Color.BLACK, 0.6f) else Color.parseColor("#FF17171C"),
+        if (lit) accent else Look.mix(accent, Color.BLACK, 0.55f)
+    )
 
     private fun words(value: String, size: Float, color: String = "#FFFFFF") = TextView(this).apply {
         text = value
@@ -209,7 +267,7 @@ class FpsService : Service() {
     private fun tile(icon: Int, name: String, state: () -> Pair<String, Boolean>, action: () -> Unit): View {
         val image = ImageView(this).apply { setImageResource(icon) }
         val title = words(name, 11f)
-        val value = words("", 10f, "#D9A6AA")
+        val value = words("", 10f, "#C9C9D2")
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -221,7 +279,7 @@ class FpsService : Service() {
         fun paint() {
             val (label, lit) = state()
             value.text = label
-            view.background = if (lit) card("#FF7A0F18", "#FF2A36") else card("#FF191215", "#FF46242A")
+            view.background = card(lit)
         }
         paint()
         view.setOnClickListener {
@@ -232,6 +290,13 @@ class FpsService : Service() {
             }
             action()
             paint()
+            // A short flash of light on the tile that was pressed.
+            if (!calm && prefs.getBoolean("burst", true)) {
+                val flash = Burst(this, Look.mix(accent, Color.WHITE, 0.5f), 0)
+                flash.layout(0, 0, view.width, view.height)
+                view.overlay.add(flash)
+                flash.play(350) { view.overlay.remove(flash) }
+            }
         }
         return view
     }
@@ -242,11 +307,14 @@ class FpsService : Service() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
-        column.addView(words("FLOATING ASSISTANT", 13f, "#FF2A36").apply {
+        column.addView(words("FLOATING ASSISTANT", 13f).apply {
+            setTextColor(accent)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             letterSpacing = 0.15f
         })
-        val rings = listOf(Gauge(this, "CPU"), Gauge(this, "GPU"), Gauge(this, "BATTERY"), Gauge(this, "FREE RAM"))
+        val graph = FpsMonitor(this, accent)
+        column.addView(graph, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)).apply { topMargin = dp(8) })
+        val rings = listOf("CPU", "GPU", "BATTERY", "FREE RAM").map { Gauge(this, it, accent) }
         val ringRow = LinearLayout(this)
         rings.forEach { ringRow.addView(it, LinearLayout.LayoutParams(0, dp(70), 1f)) }
         column.addView(ringRow)
@@ -280,11 +348,27 @@ class FpsService : Service() {
             }
         }
         if (GameCommands.scalingSupported && Floating.isGame(this, pkg)) {
-            tiles += tile(R.drawable.tile_screen, "Resolution", { "${prefs.getInt(pkg, 100)}%" to (prefs.getInt(pkg, 100) < 100) }) {
-                val steps = listOf(100, 85, 70, 60, 50, 40).filter { it >= GameCommands.minPercent }
-                val percent = prefs.getInt(pkg, 100)
-                prefs.edit().putInt(pkg, steps.firstOrNull { it < percent } ?: 100).apply()
+            val shown = words("", 16f)
+            fun showPercent() {
+                shown.text = "Resolution ${prefs.getInt(pkg, 100)}%"
             }
+            fun arrow(symbol: String, change: Int) = words(symbol, 18f).apply {
+                background = card(false)
+                setOnClickListener {
+                    val next = (prefs.getInt(pkg, 100) + change).coerceIn(GameCommands.minPercent, 100)
+                    prefs.edit().putInt(pkg, next).apply()
+                    showPercent()
+                }
+            }
+            showPercent()
+            val stepper = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(arrow("◀", -5), dp(56), dp(44))
+                addView(shown, LinearLayout.LayoutParams(0, dp(44), 1f))
+                addView(arrow("▶", 5), dp(56), dp(44))
+            }
+            column.addView(stepper)
+            column.addView(words("Press Apply to use it. The game will restart.", 10f, "#C9C9D2"))
             if (GameCommands.fpsSupported) {
                 tiles += tile(R.drawable.tile_limit, "FPS limit", {
                     val fps = prefs.getInt("fps:$pkg", 0)
@@ -325,14 +409,9 @@ class FpsService : Service() {
         }
 
         // Always fully solid, whatever the opacity of the round button.
+        val frame = GlowFrame(accent, resources.displayMetrics.density)
         val scroll = ScrollView(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#FF050304"), Color.parseColor("#FF1A0709"))
-            ).apply {
-                cornerRadii = floatArrayOf(0f, 0f, 1f, 1f, 1f, 1f, 0f, 0f).map { it * dp(22) }.toFloatArray()
-                setStroke(dp(2), Color.parseColor("#FF2A36"))
-            }
+            background = frame
             addView(column)
             setOnTouchListener { _, event ->
                 if (event.action == MotionEvent.ACTION_OUTSIDE) closeMenu(true)
@@ -345,6 +424,15 @@ class FpsService : Service() {
         ).apply { gravity = Gravity.START }
         windows.addView(scroll, place)
         menu = scroll
+        monitor = graph
+        if (Motion.level(prefs) == 0) {
+            sweep = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 3200
+                repeatCount = ValueAnimator.INFINITE
+                addUpdateListener { frame.phase = it.animatedValue as Float }
+                start()
+            }
+        }
         gauges = rings
         warning = hot
         showReadings()
@@ -423,7 +511,7 @@ class FpsService : Service() {
                         } else if (inFront == false && seen) away++
                     }
                     var value: Int? = null
-                    if (shell != null && inFront != false && panel != null) {
+                    if (shell != null && inFront != false && (panel != null || monitor != null)) {
                         if (tick % 12 == 0 || layers.isEmpty() && tick % 4 == 0) layers = findLayers(shell, target)
                         value = frameTimes(shell, layers)
                         if (value == null) {
@@ -431,7 +519,8 @@ class FpsService : Service() {
                             value = average
                         }
                     }
-                    if (tick % 4 == 0 && inFront != false) {
+                    val wanted = menu != null || (panel != null && Floating.detailed(prefs))
+                    if (tick % 4 == 0 && inFront != false && wanted) {
                         val temp = stats.temperature()
                         val cpu = if (shell == null) null else stats.cpu(shell)
                         val gpu = if (shell == null) null else stats.gpu(shell)
@@ -446,6 +535,7 @@ class FpsService : Service() {
                         ramNow = stats.freeRamMb()
                     }
                     val front = inFront
+                    val step = tick
                     val text = extra
                     main.post {
                         if (generation != mine) return@post
@@ -455,6 +545,7 @@ class FpsService : Service() {
                         bubble?.visibility = visibility
                         if (front == false) closeMenu()
                         showReadings()
+                        if (step % 2 == 0) monitor?.add(value)
                         panel?.let {
                             it.visibility = visibility
                             OverlayLook.meter(it, prefs, value, text)

@@ -33,16 +33,17 @@ object Floating {
         setImageResource(R.drawable.icon_fg)
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.BLACK)
-            setStroke((2 * density).toInt(), Color.parseColor("#FF1F2D"))
+            setColor(Look.mix(Look.accent(prefs, true), Color.BLACK, 0.9f))
+            setStroke((2 * density).toInt(), Look.accent(prefs, true))
         }
         scaleType = ImageView.ScaleType.FIT_CENTER
+        setColorFilter(Look.accent(prefs, true))
         alpha = prefs.getInt("bubbleOpacity", 90).coerceIn(30, 100) / 100f
     }
 }
 
 /** A ring that shows one reading. It only redraws when the value changes. */
-class Gauge(context: Context, private val title: String) : View(context) {
+class Gauge(context: Context, private val title: String, private val accent: Int) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val area = RectF()
     private val path = Path()
@@ -65,11 +66,11 @@ class Gauge(context: Context, private val title: String) : View(context) {
         paint.style = Paint.Style.STROKE
         paint.strokeCap = Paint.Cap.ROUND
         paint.strokeWidth = 4 * density
-        paint.color = Color.parseColor("#3A1418")
+        paint.color = Look.mix(accent, Color.BLACK, 0.75f)
         path.reset()
         path.addArc(area, 135f, 270f)
         canvas.drawPath(path, paint)
-        paint.color = Color.parseColor("#FF2A36")
+        paint.color = accent
         canvas.drawArc(area, 135f, 270f * fraction, false, paint)
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.CENTER
@@ -77,7 +78,7 @@ class Gauge(context: Context, private val title: String) : View(context) {
         paint.color = Color.WHITE
         paint.textSize = 12 * density
         canvas.drawText(text, cx, cy + 3 * density, paint)
-        paint.color = Color.parseColor("#B9868B")
+        paint.color = Color.parseColor("#B8B8C0")
         paint.textSize = 9 * density
         canvas.drawText(title, cx, cy + radius, paint)
     }

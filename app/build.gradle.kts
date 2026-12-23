@@ -9,8 +9,10 @@ android {
         applicationId = "com.scalelauncher.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "3.8"
+        // The signature check is only switched on for builds signed with the release key.
+        buildConfigField("boolean", "OFFICIAL_CHECK", (!System.getenv("KEYSTORE_FILE").isNullOrEmpty()).toString())
+        versionCode = 11
+        versionName = "1.0 Hotfix"
     }
     signingConfigs {
         getByName("debug") {
@@ -30,7 +32,10 @@ android {
         getByName("release") { signingConfig = signingConfigs.getByName("debug") }
     }
     lint { checkReleaseBuilds = false }
-    buildFeatures { aidl = true }
+    buildFeatures {
+        aidl = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

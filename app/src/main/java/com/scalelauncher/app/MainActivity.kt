@@ -53,6 +53,8 @@ private const val PC_STEPS = "Turn on USB debugging and connect the cable. In Sh
     "folder, typing .\\adb instead of adb."
 private const val PHONE_STEPS = "With Wi-Fi connected, turn on Wireless debugging. In Shizuku tap Pairing, then Start."
 private var appCache: Map<String, App> = emptyMap()
+// Replace with the author's exact profile link, for example https://www.facebook.com/your.username
+private const val FACEBOOK_LINK = "https://www.facebook.com/qtfierro"
 private val PRESETS = listOf("Standard", "Performance", "Max", "Battery saver")
 
 class MainActivity : Activity() {
@@ -84,26 +86,15 @@ class MainActivity : Activity() {
     private val card get() = tone(1)
     private val ink get() = tone(2)
     private val muted get() = tone(3)
-    private val cyan: Int
-        get() {
-            val pick = prefs.getInt("accent", 0)
-            if (pick == 0) return tone(4)
-            val color = Color.parseColor(OVERLAY_COLORS[pick - 1].second)
-            // Darken bright accents on light backgrounds so text stays readable.
-            return if (dark) color else Color.rgb(Color.red(color) / 2, Color.green(color) / 2, Color.blue(color) / 2)
-        }
-    private val pink get() = tone(5)
-    private val calm get() = prefs.getBoolean("calm", false)
+    private val cyan get() = Look.accent(prefs, dark)
+    private val pink get() = Look.second(prefs, dark)
+    private val calm get() = Motion.level(prefs) == 2
     private val face get() = if (style.mono) Typeface.MONOSPACE else Typeface.SANS_SERIF
 
     private fun Int.dp() = (this * resources.displayMetrics.density).toInt()
 
-    private fun box(fill: Int = card, line: Int = cyan) = GradientDrawable().apply {
-        setColor(fill)
-        cornerRadii = style.corners.flatMap { listOf(it, it) }
-            .map { it * resources.displayMetrics.density }.toFloatArray()
-        if (style.outline) setStroke(1.dp(), line)
-    }
+    private fun box(fill: Int = card, line: Int = cyan) =
+        Look.box(prefs, resources.displayMetrics.density, fill, line)
 
     private fun label(value: String, size: Float, color: Int = ink) = TextView(this).apply {
         text = value
@@ -158,8 +149,21 @@ class MainActivity : Activity() {
     }
 
     // Lifecycle
+    private fun blockUnofficial() {
+        AlertDialog.Builder(this)
+            .setTitle("Not the official app")
+            .setMessage("This app is not signed by the original developer so it will not work.")
+            .setCancelable(false)
+            .setPositiveButton("Okay") { _, _ -> finishAndRemoveTask() }
+            .show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!Official.allowed(this)) {
+            blockUnofficial()
+            return
+        }
         tab = savedInstanceState?.getInt("tab") ?: 0
         settingsPage = savedInstanceState?.getString("settings") ?: ""
         buildScreen()
@@ -182,6 +186,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (!::root.isInitialized) return
         root.findViewWithTag<View>("launch")?.let { root.removeView(it) }
         Shell.connect(false)
         if (apps.isNotEmpty()) showPage()
@@ -258,17 +263,24 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         page = column().apply { setPadding(16.dp(), 16.dp(), 16.dp(), 16.dp()) }
-        val tabs = LinearLayout(this).apply { setPadding(12.dp(), 8.dp(), 12.dp(), 10.dp()) }
+        val tabs = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(12.dp(), 2.dp(), 12.dp(), 8.dp())
+        }
         fun drawTabs() {
             tabs.removeAllViews()
-            listOf("Games", "Guide", "Settings").forEachIndexed { i, name ->
-                tabs.addView(button(name, tab == i) {
-                    tab = i
-                    settingsPage = ""
-                    drawTabs()
-                    showPage()
-                }, share())
+            fun open(i: Int) {
+                tab = i
+                settingsPage = ""
+                drawTabs()
+                showPage()
             }
+            tabs.addView(button("Games", tab == 0) { open(0) }, share())
+            val core = CoreButton(this, cyan, card, Motion.level(prefs) == 0)
+            core.contentDescription = "Guide"
+            pressable(core) { open(1) }
+            tabs.addView(core, 84.dp(), 84.dp())
+            tabs.addView(button("Settings", tab == 2) { open(2) }, share())
         }
         drawTabs()
         val body = column().apply {
@@ -389,6 +401,11 @@ class MainActivity : Activity() {
     }
 
     private fun showGuide() {
+        section("IF SHIZUKU KEEPS STOPPING", "1. Set Shizuku battery use to Unrestricted and allow it to autostart.\n2. Keep USB debugging on.\n3. Do not swipe Shizuku away from recent apps.\nStart it again after every reboot.")
+        page.addView(button("Open Shizuku app settings") {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:moe.shizuku.privileged.api"))
+            runCatching { startActivity(intent) }.onFailure { toast("Shizuku is not installed") }
+        }, full(8))
         section("YOU NEED", "• Shizuku app\n• For PC: USB cable and SDK Platform-Tools")
         section("WITH PC (use PowerShell, not CMD)",
             "1. Phone: turn on Developer options and USB debugging.\n" +
@@ -499,6 +516,17 @@ class MainActivity : Activity() {
             prefs.edit().putInt("style", it).apply()
             root.post { recreate() }
         }, full(4))
+        page.addView(button("Match the app icon to these colors") {
+            message("APP ICON", "Changes the icon to the closest color. Your launcher may take a moment, and a home screen shortcut may need to be added again.", "Change icon") {
+                AppIcon.match(this, Look.accent(prefs, true))
+                toast("App icon updated")
+            }
+        }, full(16))
+        page.addView(heading("TILE AND BUTTON SHAPE"), full(20))
+        page.addView(choices(SHAPES, prefs.getInt("shape", 0), 3) {
+            prefs.edit().putInt("shape", it).apply()
+            root.post { recreate() }
+        }, full(4))
         page.addView(heading("ACCENT COLOR"), full(20))
         page.addView(choices(listOf("Design") + OVERLAY_COLORS.map { it.first }, prefs.getInt("accent", 0), 3) {
             prefs.edit().putInt("accent", it).apply()
@@ -507,9 +535,26 @@ class MainActivity : Activity() {
     }
 
     private fun animationPage() {
-        page.addView(toggle("Reduce animations", calm) {
-            prefs.edit().putBoolean("calm", it).apply()
-        }, full(12))
+        page.addView(heading("ANIMATION LEVEL"), full(12))
+        page.addView(choices(ANIMATION_LEVELS, Motion.level(prefs), 3) {
+            prefs.edit().putInt("motion", it).remove("calm").apply()
+            root.post { recreate() }
+        }, full(4))
+        page.addView(label("Light stops the looping effects to save battery.", 12f, muted), full(4))
+        page.addView(heading("LAUNCH EFFECT"), full(20))
+        page.addView(choices(LAUNCH_EFFECTS, prefs.getInt("launchFx", 0), 2) {
+            prefs.edit().putInt("launchFx", it).apply()
+        }, full(4))
+        page.addView(toggle("Glow burst when switching or applying", prefs.getBoolean("burst", true)) {
+            prefs.edit().putBoolean("burst", it).apply()
+        }, full(16))
+    }
+
+    private fun burst() {
+        if (Motion.level(prefs) == 2 || !prefs.getBoolean("burst", true)) return
+        val view = Burst(this, cyan, 0)
+        root.addView(view)
+        view.play(450) { root.removeView(view) }
     }
 
     private fun meterPage() {
@@ -565,6 +610,11 @@ class MainActivity : Activity() {
             stage.addView(Floating.bubble(this, prefs), FrameLayout.LayoutParams(side, side, Gravity.CENTER))
         }
         redraw()
+        page.addView(heading("OPEN IT WITH"), full(16))
+        page.addView(choices(listOf("Floating button", "Sidebar"), prefs.getInt("assistantStyle", 0), 2) {
+            prefs.edit().putInt("assistantStyle", it).apply()
+        }, full(4))
+        section("SIDEBAR", "A slim tab on the left edge. Tap it or swipe it to the right to open the panel. Drag it up or down to move it.")
         setting("Size", "bubbleSize", 36, 80, 48) { redraw() }
         setting("Opacity % (30 is the lowest)", "bubbleOpacity", 30, 100, 90) { redraw() }
         section("HOW TO USE", "Turn on the floating assistant inside a game's settings. While playing, tap the floating assistant to open its panel, or drag it to move it. Resolution and FPS limit changes need Apply, which restarts the game.")
@@ -587,11 +637,35 @@ class MainActivity : Activity() {
     }
 
     private fun aboutPage() {
-        section("ABOUT", "ScaleLauncher 3.8\nAuthor: Jed Bryan Fierro\nWorks offline. No root.")
+        section("ABOUT", "ScaleLauncher 1.0 Hotfix\nAuthor: Jed Bryan Fierro\nWorks offline. No root.")
+        section("SIGNATURE", if (Official.signedByDeveloper(this)) "Official release." else "Test build: not signed with the release key.")
+        page.addView(button("Message on Facebook") { openFacebook() }, full(12))
+        section("CONTACT", "Facebook: Jed Bryan Fierro\nEmail: fierrojed24@gmail.com")
+        section("SUPPORT THE AUTHOR", "If you like my work, consider sending me a message. I developed this app for free and it is not for sale, but donations are accepted and greatly appreciated.")
+        page.addView(button("Send an email", true) {
+            val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:fierrojed24@gmail.com"))
+            runCatching { startActivity(mail) }.onFailure { toast("No email app found") }
+        }, full(12))
+        page.addView(button("Copy email address") {
+            getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("email", "fierrojed24@gmail.com"))
+            toast("Email copied")
+        }, full(8))
     }
 
     private fun termsPage() {
-        section("TERMS", "Free app. NOT FOR SALE.\nYou may share unmodified copies at no charge.\nYou need permission from Jed Bryan Fierro, the author, before modifying it.\nIf you use an AI tool on this app: please contact the author for permission first.")
+        section("TERMS", "THIS APP IS NOT FOR SALE.\nYou may share unmodified copies at no charge. You need permission from Jed Bryan Fierro, the author, before modifying it.")
+        section("SUPPORT", "If you like this app, feel free to message us and give a donation to support the developers and to improve our service.")
+        page.addView(button("Send a message on Facebook", true) { openFacebook() }, full(12))
+        page.addView(button("Back") {
+            settingsPage = ""
+            showPage()
+        }, full(8))
+    }
+
+    private fun openFacebook() {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(FACEBOOK_LINK))
+        runCatching { startActivity(intent) }.onFailure { toast("No app can open Facebook") }
     }
 
     private fun setting(title: String, key: String, min: Int, max: Int, start: Int, changed: () -> Unit) {
@@ -616,7 +690,10 @@ class MainActivity : Activity() {
         text = title
         setTextColor(ink)
         isChecked = on
-        setOnCheckedChangeListener { _, value -> changed(value) }
+        setOnCheckedChangeListener { _, value ->
+            changed(value)
+            if (value) burst()
+        }
     }
 
     private fun openShizuku() {
@@ -971,21 +1048,29 @@ class MainActivity : Activity() {
             isClickable = true
             setBackgroundColor(bg)
             addView(icon, 112.dp(), 112.dp())
-            addView(label("LAUNCHING", 22f, cyan).apply {
+            addView(label("APPLYING SETTINGS", 22f, cyan).apply {
                 typeface = Typeface.MONOSPACE
-                letterSpacing = 0.3f
+                letterSpacing = 0.12f
                 gravity = Gravity.CENTER
             }, full(24))
             addView(label(app.name + "\nvia ScaleLauncher", 14f, pink).apply { gravity = Gravity.CENTER }, full(8))
         }
         root.addView(cover)
+        if (Motion.level(prefs) == 2) return
         cover.alpha = 0f
-        cover.animate().alpha(1f).setDuration(200).start()
-        icon.scaleX = 2.0f
-        icon.scaleY = 2.0f
-        if (calm) { icon.scaleX = 1f; icon.scaleY = 1f; cover.animate().cancel(); cover.alpha = 1f }
-        else icon.animate().scaleX(1f).scaleY(1f).rotationBy(360f).setDuration(700)
-            .setInterpolator(DecelerateInterpolator()).start()
+        cover.animate().alpha(1f).setDuration(180).start()
+        val effect = prefs.getInt("launchFx", 0)
+        if (effect <= 1) {
+            val rings = Burst(this, cyan, effect)
+            root.addView(rings)
+            rings.play(850) { root.removeView(rings) }
+        }
+        if (effect != 3) {
+            icon.scaleX = 0.4f
+            icon.scaleY = 0.4f
+            icon.animate().scaleX(1f).scaleY(1f).rotationBy(if (effect == 2) 360f else 0f).setDuration(700)
+                .setInterpolator(DecelerateInterpolator()).start()
+        }
     }
 
     /** Always removes the entry. A game's settings are restored when possible. */
