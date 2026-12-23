@@ -1,3 +1,7 @@
+/*
+ * ScaleLauncher, Copyright (c) 2026 Fierrocious (JBF). All rights reserved.
+ * Free to share unmodified. Not for sale. Ask the author before modifying. See LICENSE.txt.
+ */
 package com.scalelauncher.app
 
 import android.app.Activity
@@ -14,6 +18,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
@@ -42,6 +47,10 @@ import kotlin.concurrent.thread
 
 private class App(val pkg: String, val name: String, val isGame: Boolean, val icon: Drawable)
 
+private const val PC_STEPS = "Turn on USB debugging and connect the cable. In Shizuku, view the command " +
+    "under \"Start by connecting to a computer\". Run it in PowerShell (not CMD) from the platform-tools " +
+    "folder, typing .\\adb instead of adb."
+private const val PHONE_STEPS = "With Wi-Fi connected, turn on Wireless debugging. In Shizuku tap Pairing, then Start."
 private val PRESETS = listOf("Standard", "Performance", "Max", "Battery saver")
 
 class MainActivity : Activity() {
@@ -52,6 +61,7 @@ class MainActivity : Activity() {
     private lateinit var page: LinearLayout
     private var status: TextView? = null
 
+    private val binderDead = Shizuku.OnBinderDeadListener { runOnUiThread { showPage() } }
     private val binderReceived = Shizuku.OnBinderReceivedListener { Shell.connect(false) }
     private val permissionResult = Shizuku.OnRequestPermissionResultListener { _, result ->
         if (result == PackageManager.PERMISSION_GRANTED) Shell.connect(false)
@@ -65,19 +75,24 @@ class MainActivity : Activity() {
             else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                 Configuration.UI_MODE_NIGHT_YES
         }
-    private val bg get() = Color.parseColor(if (dark) "#07070F" else "#EEF1FA")
-    private val card get() = Color.parseColor(if (dark) "#141426" else "#FFFFFF")
-    private val ink get() = Color.parseColor(if (dark) "#F2F4FF" else "#14142B")
-    private val muted get() = Color.parseColor(if (dark) "#9AA0C3" else "#565B7A")
-    private val cyan get() = Color.parseColor(if (dark) "#00F5FF" else "#007C89")
-    private val pink get() = Color.parseColor(if (dark) "#FF2BD6" else "#B8008F")
+    private val style get() = Style.all[prefs.getInt("style", 0)]
+    private fun tone(i: Int) = Color.parseColor(style.colors(dark)[i])
+    private val bg get() = tone(0)
+    private val card get() = tone(1)
+    private val ink get() = tone(2)
+    private val muted get() = tone(3)
+    private val cyan get() = tone(4)
+    private val pink get() = tone(5)
+    private val calm get() = prefs.getBoolean("calm", false)
+    private val face get() = if (style.mono) Typeface.MONOSPACE else Typeface.SANS_SERIF
 
     private fun Int.dp() = (this * resources.displayMetrics.density).toInt()
 
     private fun box(fill: Int = card, line: Int = cyan) = GradientDrawable().apply {
         setColor(fill)
-        cornerRadii = floatArrayOf(18f, 18f, 2f, 2f, 18f, 18f, 2f, 2f).map { it * resources.displayMetrics.density }.toFloatArray()
-        setStroke(1.dp(), line)
+        cornerRadii = style.corners.flatMap { listOf(it, it) }
+            .map { it * resources.displayMetrics.density }.toFloatArray()
+        if (style.outline) setStroke(1.dp(), line)
     }
 
     private fun label(value: String, size: Float, color: Int = ink) = TextView(this).apply {
@@ -87,7 +102,7 @@ class MainActivity : Activity() {
     }
 
     private fun heading(value: String) = label(value, 13f, pink).apply {
-        typeface = Typeface.MONOSPACE
+        typeface = face
         letterSpacing = 0.15f
     }
 
@@ -110,7 +125,7 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 1f
                 else -> null
             }
-            if (scale != null) v.animate().scaleX(scale).scaleY(scale).setDuration(90).start()
+            if (scale != null && !calm) v.animate().scaleX(scale).scaleY(scale).setDuration(90).start()
             false
         }
     }
@@ -125,6 +140,7 @@ class MainActivity : Activity() {
         }
 
     private fun appear(view: View, order: Int) {
+        if (calm) return
         view.alpha = 0f
         view.translationY = 24.dp().toFloat()
         view.animate().alpha(1f).translationY(0f).setStartDelay(order * 35L)
@@ -139,7 +155,12 @@ class MainActivity : Activity() {
         Shell.onChange = { runOnUiThread { showStatus() } }
         Shizuku.addRequestPermissionResultListener(permissionResult)
         Shizuku.addBinderReceivedListenerSticky(binderReceived)
+        Shizuku.addBinderDeadListener(binderDead)
         loadApps()
+        if (!prefs.getBoolean("welcomed", false)) {
+            prefs.edit().putBoolean("welcomed", true).apply()
+            walkthrough()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -150,6 +171,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         root.findViewWithTag<View>("launch")?.let { root.removeView(it) }
+        Shell.connect(false)
+        if (apps.isNotEmpty()) showPage()
         val shell = Shell.service
         if (shell != null && prefs.getBoolean("saverByUs", false)) {
             prefs.edit().remove("saverByUs").apply()
@@ -159,6 +182,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         Shell.onChange = null
+        Shizuku.removeBinderDeadListener(binderDead)
         Shizuku.removeBinderReceivedListener(binderReceived)
         Shizuku.removeRequestPermissionResultListener(permissionResult)
         super.onDestroy()
@@ -216,6 +240,11 @@ class MainActivity : Activity() {
         }
         setContentView(root)
         // Must come after setContentView: before it the window has no view and this crashes.
+        if (Build.VERSION.SDK_INT < 30) {
+            @Suppress("DEPRECATION")
+            if (!dark) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            return
+        }
         val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
             WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window.insetsController?.setSystemBarsAppearance(if (dark) 0 else lightBars, lightBars)
@@ -224,8 +253,8 @@ class MainActivity : Activity() {
     private fun showPage() {
         page.removeAllViews()
         status = null
-        page.addView(label("SCALE//LAUNCHER", 26f, cyan).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        page.addView(label(if (style.mono) "SCALE//LAUNCHER" else "ScaleLauncher", 26f, cyan).apply {
+            typeface = Typeface.create(face, Typeface.BOLD)
         })
         when (tab) {
             0 -> showGames()
@@ -237,6 +266,8 @@ class MainActivity : Activity() {
 
     private fun showStatus() {
         val connected = Shell.service != null
+        if (connected && !prefs.getBoolean("everConnected", false))
+            prefs.edit().putBoolean("everConnected", true).apply()
         status?.text = if (connected) "● ONLINE  Shizuku connected" else "○ OFFLINE  Tap to connect"
         status?.setTextColor(if (connected) cyan else pink)
     }
@@ -249,13 +280,31 @@ class MainActivity : Activity() {
         }
         page.addView(status, full(12))
         showStatus()
+        if (prefs.getBoolean("everConnected", false) && !Shizuku.pingBinder()) {
+            section("SHIZUKU STOPPED", "This normally happens after a reboot. With a PC, run the Shizuku command again in PowerShell. Without one, open Shizuku and tap Start (Wi-Fi needed).")
+            page.addView(button("Open Shizuku") { openShizuku() }, full(8))
+        }
         page.addView(button("＋ ADD GAME") { pickGame() }, full(12))
-        val games = added().mapNotNull { apps[it] }.sortedBy { it.name.lowercase() }
+        val sort = prefs.getInt("sort", 0)
+        val order = compareByDescending<App> { prefs.getBoolean("fav:${it.pkg}", false) }
+            .thenByDescending {
+                when (sort) {
+                    1 -> prefs.getLong("last:${it.pkg}", 0L)
+                    2 -> prefs.getInt("plays:${it.pkg}", 0).toLong()
+                    else -> 0L
+                }
+            }
+            .thenBy { it.name.lowercase() }
+        val games = added().mapNotNull { apps[it] }.sortedWith(order)
         if (games.isEmpty()) {
             val message = if (apps.isEmpty()) "Loading apps..." else "No games yet. Tap ADD GAME."
             page.addView(label(message, 15f, muted), full(16))
             return
         }
+        page.addView(choices(listOf("A-Z", "Recent", "Most played"), sort, 3) {
+            prefs.edit().putInt("sort", it).apply()
+            root.post { showPage() }
+        }, full(8))
         val grid = GridLayout(this).apply { columnCount = 2 }
         for (app in games) {
             val tile = column().apply {
@@ -263,13 +312,15 @@ class MainActivity : Activity() {
                 background = box()
                 setPadding(10.dp(), 16.dp(), 10.dp(), 14.dp())
                 addView(ImageView(context).apply { setImageDrawable(app.icon) }, 72.dp(), 72.dp())
-                addView(label(app.name, 15f).apply {
+                val star = if (prefs.getBoolean("fav:${app.pkg}", false)) "★ " else ""
+                addView(label(star + app.name, 15f).apply {
                     gravity = Gravity.CENTER
                     setLines(2)
                 }, full(8))
                 val percent = prefs.getInt(app.pkg, 100)
                 val preset = PRESETS[prefs.getInt("preset:${app.pkg}", 0)]
-                addView(label("$percent% · $preset", 12f, cyan).apply { gravity = Gravity.CENTER }, full(4))
+                val info = if (tunable(app)) "$percent% · $preset" else preset
+                addView(label(info, 12f, cyan).apply { gravity = Gravity.CENTER }, full(4))
                 pressable(this) { showGame(app) }
             }
             grid.addView(tile, GridLayout.LayoutParams(
@@ -282,6 +333,8 @@ class MainActivity : Activity() {
         }
         page.addView(grid, full(10))
     }
+
+    private fun tunable(app: App?) = app?.isGame == true && GameCommands.scalingSupported
 
     private fun section(title: String, text: String) {
         page.addView(column().apply {
@@ -317,20 +370,180 @@ class MainActivity : Activity() {
             }, share())
         }
         page.addView(row, full(8))
-        page.addView(heading("FPS PANEL SIZE"), full(20))
-        val sample = label("", 14f, cyan)
-        fun preview(size: Int) {
-            sample.textSize = size.toFloat()
-            sample.text = "60 FPS"
+        page.addView(heading("DESIGN"), full(20))
+        page.addView(choices(Style.all.map { it.name }, prefs.getInt("style", 0), 3) {
+            prefs.edit().putInt("style", it).apply()
+            root.post { recreate() }
+        }, full(4))
+        page.addView(toggle("Reduce animations", calm) {
+            prefs.edit().putBoolean("calm", it).apply()
+        }, full(12))
+
+        page.addView(heading("FPS METER"), full(20))
+        val sample = label("", 14f)
+        fun preview() = OverlayLook.meter(sample, prefs, 60)
+        preview()
+        page.addView(sample, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        setting("Size", "panel", 10, 28, 14) { preview() }
+        setting("Opacity %", "meterOpacity", 20, 100, 90) { preview() }
+        colorChoice("meterColor", 0) { preview() }
+
+        page.addView(heading("CROSSHAIR"), full(20))
+        page.addView(label("Turn it on per game. Some games forbid overlays, so check their rules.", 12f, muted), full(4))
+        val cross = CrosshairView(this)
+        val stage = FrameLayout(this).apply { background = box(Color.parseColor("#333844")) }
+        stage.addView(cross)
+        fun redraw() {
+            val side = OverlayLook.crosshair(cross, prefs, this)
+            cross.layoutParams = FrameLayout.LayoutParams(side, side, Gravity.CENTER)
+            cross.alpha = prefs.getInt("crossOpacity", 80) / 100f
         }
-        val size = prefs.getInt("panel", 14)
-        preview(size)
-        page.addView(sample, full(8))
-        page.addView(slider((28 - 10) / 2, (size - 10) / 2) {
-            prefs.edit().putInt("panel", 10 + it * 2).apply()
-            preview(10 + it * 2)
+        redraw()
+        page.addView(stage, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 100.dp()))
+        page.addView(choices(CROSSHAIR_SHAPES, prefs.getInt("crossShape", 1), 2) {
+            prefs.edit().putInt("crossShape", it).apply()
+            redraw()
+        }, full(4))
+        setting("Size", "crossSize", 12, 64, 28) { redraw() }
+        setting("Thickness", "crossThick", 1, 8, 3) { redraw() }
+        setting("Opacity % (80 max so taps pass through)", "crossOpacity", 20, 80, 80) { redraw() }
+        setting("Move left / right", "crossX", -100, 100, 0) {}
+        setting("Move up / down", "crossY", -100, 100, 0) {}
+        colorChoice("crossColor", 1) { redraw() }
+
+        page.addView(heading("MAINTENANCE"), full(20))
+        page.addView(button("Reset all games") {
+            message("RESET ALL", "Restores resolution, FPS limit and preset for every game, and turns battery saver off. Your game list stays.", "Reset all") { resetAll() }
+        }, full(6))
+        page.addView(button("Setup walkthrough") { walkthrough() }, full(8))
+        page.addView(button("Reset app to default") {
+            message("RESET APP", "Erases your game list and app settings. Use Reset all games first, so no game keeps changed settings.", "Erase") {
+                stopService(Intent(this, FpsService::class.java))
+                Foreground.stopWatching()
+                prefs.edit().clear().apply()
+                recreate()
+            }
         }, full(8))
-        section("ABOUT", "ScaleLauncher 0.3.2\nAuthor: Bryan Fierro\nWorks offline. No root.")
+
+        section("WHAT'S NEW IN 2.0", "Walkthrough, reconnect help, reset options, favorites and sorting, new designs, faster FPS meter, crosshair, and apps that are not games can be removed.")
+        section("ABOUT", "ScaleLauncher 2.0\nAuthor: Fierrocious (JBF)\nWorks offline. No root.")
+        section("TERMS", "Free app. NOT FOR SALE.\nYou may share unmodified copies at no charge.\nYou need permission from Fierrocious (JBF), the author, before modifying it.\nIf you use an AI tool on this app: please contact the author for permission first.")
+    }
+
+    private fun setting(title: String, key: String, min: Int, max: Int, start: Int, changed: () -> Unit) {
+        val now = prefs.getInt(key, start)
+        val text = label("$title: $now", 13f, muted)
+        page.addView(text, full(10))
+        page.addView(slider(max - min, now - min) {
+            prefs.edit().putInt(key, min + it).apply()
+            text.text = "$title: ${min + it}"
+            changed()
+        }, full(2))
+    }
+
+    private fun colorChoice(key: String, start: Int, changed: () -> Unit) {
+        page.addView(choices(OVERLAY_COLORS.map { it.first }, prefs.getInt(key, start), 3) {
+            prefs.edit().putInt(key, it).apply()
+            changed()
+        }, full(6))
+    }
+
+    private fun toggle(title: String, on: Boolean, changed: (Boolean) -> Unit) = Switch(this).apply {
+        text = title
+        setTextColor(ink)
+        isChecked = on
+        setOnCheckedChangeListener { _, value -> changed(value) }
+    }
+
+    private fun openShizuku() {
+        val intent = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (intent == null) toast("Shizuku is not installed") else startActivity(intent)
+    }
+
+    /** One step at a time; reopen or tap Check again to move on. */
+    private fun walkthrough() {
+        if (!prefs.contains("path")) {
+            choosePath()
+            return
+        }
+        val installed = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api") != null
+        val running = Shizuku.pingBinder()
+        val allowed = running && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        val overlay = Settings.canDrawOverlays(this)
+        val done = listOf(installed, running, allowed, overlay)
+        val names = listOf("Shizuku installed", "Shizuku running", "Access allowed", "Display over other apps (optional)")
+        val step = done.indexOf(false)
+        val list = names.indices.joinToString("\n") { (if (done[it]) "✅ " else "⬜ ") + names[it] }
+        val help = listOf(
+            "Install the Shizuku app, then check again.",
+            if (prefs.getInt("path", 0) == 1) PC_STEPS else PHONE_STEPS,
+            "Tap the button and choose Allow.",
+            "Needed for the FPS meter and crosshair.",
+            "You're ready. Add a game and press PLAY."
+        )[if (step < 0) 4 else step]
+        val content = column().apply { setPadding(18.dp(), 18.dp(), 18.dp(), 18.dp()) }
+        content.addView(heading("SETUP"))
+        content.addView(label(list, 15f), full(10))
+        content.addView(label(help, 14f, muted), full(10))
+        val dialog = sheet(content)
+        if (step == 1) content.addView(button("Open Shizuku", true) { openShizuku() }, full(12))
+        if (step == 2) content.addView(button("Allow access", true) { Shell.connect(true) }, full(12))
+        if (step == 3) content.addView(button("Open permission", true) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }, full(12))
+        if (step >= 0) content.addView(button("Check again") { dialog.dismiss(); walkthrough() }, full(8))
+        content.addView(button("Change path") { dialog.dismiss(); choosePath() }, full(8))
+        content.addView(button("Close") { dialog.dismiss() }, full(8))
+    }
+
+    private fun choosePath() {
+        val content = column().apply { setPadding(18.dp(), 18.dp(), 18.dp(), 18.dp()) }
+        content.addView(heading("CHOOSE YOUR PATH"))
+        content.addView(label("How will you start Shizuku?", 15f), full(10))
+        val dialog = sheet(content)
+        listOf("On this phone (Wi-Fi, Android 11+)", "With a PC (ADB)").forEachIndexed { i, name ->
+            content.addView(button(name) {
+                prefs.edit().putInt("path", i).apply()
+                dialog.dismiss()
+                walkthrough()
+            }, full(12))
+        }
+        content.addView(button("Skip") { dialog.dismiss() }, full(8))
+    }
+
+    private fun resetAll() {
+        stopService(Intent(this, FpsService::class.java))
+        Foreground.stopWatching()
+        val games = added()
+        val commands = games.filter { tunable(apps[it]) }.flatMap { GameCommands.reset(it) } +
+            listOf(GameCommands.batterySaverOff)
+        fun clear() {
+            val edit = prefs.edit().remove("saverByUs")
+            games.forEach { pkg ->
+                listOf("", "fps:", "preset:", "meter:", "cross:", "compiled:").forEach { edit.remove(it + pkg) }
+            }
+            edit.apply()
+            showPage()
+            toast("All games reset")
+        }
+        val service = Shell.service
+        if (service == null) {
+            message("NOT CONNECTED", "Copy the reset commands and run them in PowerShell.", "Copy commands") {
+                copy(commands.joinToString("\n") { ".\\adb shell " + it.joinToString(" ") })
+                clear()
+            }
+            return
+        }
+        thread {
+            // Keep going if one game fails, for example because it was uninstalled.
+            val failures = commands.count {
+                runCatching { !service.run(it.toTypedArray()).startsWith("0") }.getOrDefault(true)
+            }
+            runOnUiThread {
+                clear()
+                if (failures > 0) message("RESET", "$failures command(s) failed. Uninstalled games or charging can cause this.")
+            }
+        }
     }
 
     private fun slider(steps: Int, start: Int, changed: (Int) -> Unit) = SeekBar(this).apply {
@@ -456,14 +669,18 @@ class MainActivity : Activity() {
         val value = label("", 15f)
         fun update() { value.text = if (percent == 100) "Full resolution" else "$percent% resolution" }
         update()
-        content.addView(heading("RESOLUTION"), full(14))
-        content.addView(value)
-        content.addView(slider((100 - min) / 5, (percent - min) / 5) {
-            percent = min + it * 5
-            update()
-        }, full(6))
+        if (tunable(app)) {
+            content.addView(heading("RESOLUTION"), full(14))
+            content.addView(value)
+            content.addView(slider((100 - min) / 5, (percent - min) / 5) {
+                percent = min + it * 5
+                update()
+            }, full(6))
+        } else content.addView(label(
+            if (app.isGame) "Resolution and FPS limit need Android 12 or newer."
+            else "This is not listed as a game, so resolution and FPS limit are unavailable.", 13f, muted), full(10))
 
-        if (GameCommands.fpsSupported) {
+        if (tunable(app) && GameCommands.fpsSupported) {
             val limits = listOf(0, 30, 60, 90, 120)
             content.addView(heading("FPS LIMIT"), full(14))
             content.addView(choices(listOf("Off", "30", "60", "90", "120"),
@@ -490,10 +707,15 @@ class MainActivity : Activity() {
             isChecked = prefs.getBoolean("meter:$pkg", false)
         }
         content.addView(meter, full(14))
+        val cross = toggle("Crosshair", prefs.getBoolean("cross:$pkg", false)) {}
+        content.addView(cross, full(8))
+        val favorite = toggle("★ Favorite", prefs.getBoolean("fav:$pkg", false)) {}
+        content.addView(favorite, full(8))
 
         fun save() {
             prefs.edit().putInt(pkg, percent).putInt("fps:$pkg", fps)
-                .putInt("preset:$pkg", preset).putBoolean("meter:$pkg", meter.isChecked).apply()
+                .putInt("preset:$pkg", preset).putBoolean("meter:$pkg", meter.isChecked)
+                .putBoolean("cross:$pkg", cross.isChecked).putBoolean("fav:$pkg", favorite.isChecked).apply()
             showPage()
         }
         val dialog = sheet(content)
@@ -506,7 +728,8 @@ class MainActivity : Activity() {
     private fun play(app: App) {
         val pkg = app.pkg
         val preset = prefs.getInt("preset:$pkg", 0)
-        val commands = GameCommands.apply(pkg, prefs.getInt(pkg, 100), prefs.getInt("fps:$pkg", 0)).toMutableList()
+        val commands = mutableListOf<List<String>>()
+        if (tunable(app)) commands += GameCommands.apply(pkg, prefs.getInt(pkg, 100), prefs.getInt("fps:$pkg", 0))
         if (preset == 1 || preset == 2) {
             commands += GameCommands.batterySaverOff
             commands += GameCommands.freeMemory
@@ -523,7 +746,8 @@ class MainActivity : Activity() {
             return
         }
         val meter = prefs.getBoolean("meter:$pkg", false)
-        if (meter) commands += listOf("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
+        val crosshair = prefs.getBoolean("cross:$pkg", false)
+        if (meter || crosshair) commands += listOf("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
 
         showLaunch(app)
         val started = System.currentTimeMillis()
@@ -539,23 +763,28 @@ class MainActivity : Activity() {
             }
             val wait = (900 - (System.currentTimeMillis() - started)).coerceAtLeast(0)
             root.postDelayed({
-                val ready = if (meter) startMeter(pkg) else {
+                val ready = if (meter || crosshair) startOverlay(pkg, meter, crosshair) else {
                     stopService(Intent(this, FpsService::class.java))
                     true
                 }
-                if (ready) open(pkg)
+                if (ready) {
+                    prefs.edit().putLong("last:$pkg", System.currentTimeMillis())
+                        .putInt("plays:$pkg", prefs.getInt("plays:$pkg", 0) + 1).apply()
+                    open(pkg)
+                }
                 else root.findViewWithTag<View>("launch")?.let { root.removeView(it) }
             }, wait)
         }
     }
 
-    private fun startMeter(pkg: String): Boolean {
+    private fun startOverlay(pkg: String, meter: Boolean, cross: Boolean): Boolean {
         if (!Settings.canDrawOverlays(this)) {
             toast("Allow \"display over other apps\", then press Play again")
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return false
         }
-        startForegroundService(Intent(this, FpsService::class.java).putExtra("pkg", pkg))
+        startForegroundService(Intent(this, FpsService::class.java).putExtra("pkg", pkg)
+            .putExtra("meter", meter).putExtra("cross", cross))
         return true
     }
 
@@ -577,23 +806,32 @@ class MainActivity : Activity() {
         root.addView(cover)
         cover.alpha = 0f
         cover.animate().alpha(1f).setDuration(200).start()
-        icon.scaleX = 0.4f
-        icon.scaleY = 0.4f
-        icon.animate().scaleX(1f).scaleY(1f).rotationBy(360f).setDuration(700)
+        icon.scaleX = 2.0f
+        icon.scaleY = 2.0f
+        if (calm) { icon.scaleX = 1f; icon.scaleY = 1f; cover.animate().cancel(); cover.alpha = 1f }
+        else icon.animate().scaleX(1f).scaleY(1f).rotationBy(360f).setDuration(700)
             .setInterpolator(DecelerateInterpolator()).start()
     }
 
+    /** Always removes the entry. A game's settings are restored when possible. */
     private fun remove(pkg: String) {
+        val needsReset = tunable(apps[pkg]) && (prefs.getInt(pkg, 100) < 100 || prefs.getInt("fps:$pkg", 0) > 0)
         fun forget() {
             prefs.edit().putStringSet("added", added() - pkg).remove(pkg).remove("fps:$pkg")
-                .remove("preset:$pkg").remove("meter:$pkg").remove("compiled:$pkg").apply()
+                .remove("preset:$pkg").remove("meter:$pkg").remove("compiled:$pkg")
+                .remove("cross:$pkg").remove("fav:$pkg").remove("last:$pkg").remove("plays:$pkg").apply()
             showPage()
         }
-        if (Shell.service != null) runShell(GameCommands.reset(pkg), pkg, {}) { forget() }
-        else message("NOT CONNECTED", "Reset this game from PowerShell.", "Copy commands and remove") {
-            copy(GameCommands.forPc(GameCommands.reset(pkg), pkg))
-            forget()
+        val service = Shell.service
+        if (needsReset && service == null) {
+            message("NOT CONNECTED", "This game may still have changed settings. Connect Shizuku to restore them, or remove it anyway.",
+                "Remove anyway") { forget() }
+            return
         }
+        if (needsReset && service != null) thread {
+            GameCommands.reset(pkg).forEach { runCatching { service.run(it.toTypedArray()) } }
+        }
+        forget()
     }
 
     private fun runShell(commands: List<List<String>>, pkg: String, failed: () -> Unit, done: () -> Unit) {

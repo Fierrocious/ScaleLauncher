@@ -5,9 +5,12 @@ import android.os.Build
 /** ADB shell commands. Resolution and FPS limit use Game Mode; presets are kept separate from both. */
 object GameCommands {
     val minPercent: Int get() = if (Build.VERSION.SDK_INT >= 34) 10 else 30
+    /** Game Mode does not exist before Android 12. */
+    val scalingSupported: Boolean get() = Build.VERSION.SDK_INT >= 31
     val fpsSupported: Boolean get() = Build.VERSION.SDK_INT >= 33
 
     fun apply(pkg: String, percent: Int, fps: Int): List<List<String>> {
+        if (!scalingSupported) return emptyList()
         val scaled = percent < 100
         val capped = fps > 0 && fpsSupported
         if (!scaled && !capped) return reset(pkg)
@@ -34,6 +37,7 @@ object GameCommands {
     }
 
     fun reset(pkg: String): List<List<String>> = when {
+        !scalingSupported -> emptyList()
         Build.VERSION.SDK_INT >= 34 -> listOf(
             listOf("cmd", "game", "reset", pkg),
             listOf("cmd", "game", "mode", "standard", pkg)

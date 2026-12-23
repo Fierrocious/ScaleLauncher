@@ -7,12 +7,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -23,6 +22,8 @@ import kotlin.concurrent.thread
 /** Draws the FPS panel in its own window, so game resolution scaling does not change its size. */
 class FpsService : Service() {
     private var panel: TextView? = null
+    private var cross: CrosshairView? = null
+    private val main = Handler(Looper.getMainLooper())
     @Volatile private var generation = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -34,7 +35,11 @@ class FpsService : Service() {
             return START_NOT_STICKY
         }
         startInForeground()
-        showPanel(getSharedPreferences("games", MODE_PRIVATE).getInt("panel", 14))
+        removeViews()
+        val wantMeter = intent.getBooleanExtra("meter", false)
+        val wantCross = intent.getBooleanExtra("cross", false)
+        if (wantMeter) showPanel()
+        if (wantCross) showCrosshair()
         poll(pkg, ++generation)
         return START_NOT_STICKY
     }
@@ -50,7 +55,7 @@ class FpsService : Service() {
         )
         val notification = Notification.Builder(this, "fps")
             .setSmallIcon(R.drawable.icon_fg)
-            .setContentTitle("FPS meter is on")
+            .setContentTitle("Game overlay is on")
             .setContentText("Tap to stop")
             .setContentIntent(stop)
             .build()
@@ -61,23 +66,44 @@ class FpsService : Service() {
         }
     }
 
-    private fun showPanel(size: Int) {
-        val windows = getSystemService(WindowManager::class.java)
-        panel?.let { windows.removeView(it) }
-        val density = resources.displayMetrics.density
-        val view = TextView(this).apply {
-            text = "-- FPS"
-            textSize = size.toFloat()
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#00F5FF"))
-            val pad = (6 * density).toInt()
-            setPadding(pad * 2, pad, pad * 2, pad)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC0A0A14"))
-                cornerRadius = 6 * density
-                setStroke((1 * density).toInt(), Color.parseColor("#FF2BD6"))
+    private fun showCrosshair() {
+        val prefs = getSharedPreferences("games", MODE_PRIVATE)
+        val view = CrosshairView(this)
+        val side = OverlayLook.crosshair(view, prefs, this)
+        val params = WindowManager.LayoutParams(
+            side, side,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            x = prefs.getInt("crossX", 0)
+            y = prefs.getInt("crossY", 0)
+            // Android blocks touches through overlays more opaque than this.
+            alpha = minOf(prefs.getInt("crossOpacity", 80), 80) / 100f
+            if (Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
         }
+        getSystemService(WindowManager::class.java).addView(view, params)
+        cross = view
+    }
+
+    private fun removeViews() {
+        val windows = getSystemService(WindowManager::class.java)
+        panel?.let { windows.removeView(it) }
+        cross?.let { windows.removeView(it) }
+        panel = null
+        cross = null
+    }
+
+    private fun showPanel() {
+        val windows = getSystemService(WindowManager::class.java)
+        val view = TextView(this)
+        OverlayLook.meter(view, getSharedPreferences("games", MODE_PRIVATE), null)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -124,35 +150,51 @@ class FpsService : Service() {
             val script = "dumpsys SurfaceFlinger --timestats -dump -maxlayers 12 | " +
                 "grep -E 'layerName|totalFrames|averageFPS'; " +
                 "dumpsys SurfaceFlinger --timestats -clear -enable"
+            var layers = emptyList<String>()
+            var inFront: Boolean? = null
+            var average: Int? = null
+            var tick = 0
             runCatching {
                 while (generation == mine) {
-                    Thread.sleep(1000)
+                    // Four updates a second; the slower lookups run less often.
+                    Thread.sleep(250)
                     val shell = Shell.service
                     var value: Int? = null
-                    var inFront: Boolean? = null
                     if (shell != null) {
-                        inFront = Foreground.isInFront(shell, pkg)
-                        if (inFront != false) {
-                            val average = parse(shell.run(arrayOf("sh", "-c", script)), pkg)
-                            value = frameTimes(shell, pkg) ?: average
+                        if (tick % 6 == 0) inFront = Foreground.isInFront(shell, pkg)
+                        if (inFront != false && panel != null) {
+                            if (tick % 12 == 0 || layers.isEmpty() && tick % 4 == 0) layers = findLayers(shell, pkg)
+                            value = frameTimes(shell, layers)
+                            if (value == null) {
+                                if (tick % 4 == 0) average = parse(shell.run(arrayOf("sh", "-c", script)), pkg)
+                                value = average
+                            }
                         }
                     }
-                    panel?.post {
-                        panel?.visibility = if (inFront == false) View.INVISIBLE else View.VISIBLE
-                        panel?.text = if (value == null) "-- FPS" else "$value FPS"
+                    tick++
+                    main.post {
+                        if (generation != mine) return@post
+                        val visibility = if (inFront == false) View.INVISIBLE else View.VISIBLE
+                        cross?.visibility = visibility
+                        panel?.let {
+                            it.visibility = visibility
+                            OverlayLook.meter(it, getSharedPreferences("games", MODE_PRIVATE), value)
+                        }
                     }
                 }
             }
         }
     }
 
-    /** Counts frames shown in the last second on the game's drawing layers. */
-    private fun frameTimes(shell: IShell, pkg: String): Int? {
-        val layers = shell.run(arrayOf("dumpsys", "SurfaceFlinger", "--list")).lines()
+    private fun findLayers(shell: IShell, pkg: String): List<String> =
+        shell.run(arrayOf("dumpsys", "SurfaceFlinger", "--list")).lines()
             .filter { pkg in it }
             .map { it.trim().removePrefix("RequestedLayerState{").substringBefore(" parentId=").removeSuffix("}") }
             .sortedByDescending { "SurfaceView" in it }
-            .take(6)
+            .take(3)
+
+    /** Counts frames shown in the last second on the game's drawing layers. */
+    private fun frameTimes(shell: IShell, layers: List<String>): Int? {
         var best = 0
         for (layer in layers) {
             val output = shell.run(arrayOf("dumpsys", "SurfaceFlinger", "--latency", layer))
@@ -184,8 +226,7 @@ class FpsService : Service() {
 
     override fun onDestroy() {
         generation++
-        panel?.let { getSystemService(WindowManager::class.java).removeView(it) }
-        panel = null
+        removeViews()
         val shell = Shell.service
         if (shell != null) thread {
             runCatching { shell.run(arrayOf("dumpsys", "SurfaceFlinger", "--timestats", "-disable")) }

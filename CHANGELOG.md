@@ -1,0 +1,14 @@
+# Version notes
+## 2.0
+Reset app, setup path choice, faster FPS meter, Android 10+ install, fix for removing apps that are not games.
+## 0.4 (not released)
+Walkthrough, reconnect help, Reset all, favorites and sorting, designs, reduced animations,
+FPS meter styling, crosshair, release signing, terms.
+## 0.3.2
+Fixed crash on startup.
+## 0.3
+FPS meter, FPS limit, presets, themes.
+## 0.2
+Tiles, search, booster.
+## 0.1
+First version.

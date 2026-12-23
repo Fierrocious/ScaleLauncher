@@ -7,14 +7,29 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.scalelauncher.app"
-        minSdk = 31
+        minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 7
+        versionName = "2.0"
     }
     signingConfigs {
-        getByName("debug") { storeFile = file("debug.keystore") }
+        getByName("debug") {
+            // Uses your private release key when the cloud build provides one.
+            val own = System.getenv("KEYSTORE_FILE")
+            if (own.isNullOrEmpty()) {
+                storeFile = file("debug.keystore")
+            } else {
+                storeFile = file(own)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = "scalelauncher"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
     }
+    buildTypes {
+        getByName("release") { signingConfig = signingConfigs.getByName("debug") }
+    }
+    lint { checkReleaseBuilds = false }
     buildFeatures { aidl = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
