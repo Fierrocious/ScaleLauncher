@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import kotlin.concurrent.thread
@@ -127,12 +128,42 @@ class FpsService : Service() {
                 while (generation == mine) {
                     Thread.sleep(1000)
                     val shell = Shell.service
-                    val value = if (shell == null) null else
-                        parse(shell.run(arrayOf("sh", "-c", script)), pkg)
-                    panel?.post { panel?.text = if (value == null) "-- FPS" else "$value FPS" }
+                    var value: Int? = null
+                    var inFront: Boolean? = null
+                    if (shell != null) {
+                        inFront = Foreground.isInFront(shell, pkg)
+                        if (inFront != false) {
+                            val average = parse(shell.run(arrayOf("sh", "-c", script)), pkg)
+                            value = frameTimes(shell, pkg) ?: average
+                        }
+                    }
+                    panel?.post {
+                        panel?.visibility = if (inFront == false) View.INVISIBLE else View.VISIBLE
+                        panel?.text = if (value == null) "-- FPS" else "$value FPS"
+                    }
                 }
             }
         }
+    }
+
+    /** Counts frames shown in the last second on the game's drawing layers. */
+    private fun frameTimes(shell: IShell, pkg: String): Int? {
+        val layers = shell.run(arrayOf("dumpsys", "SurfaceFlinger", "--list")).lines()
+            .filter { pkg in it }
+            .map { it.trim().removePrefix("RequestedLayerState{").substringBefore(" parentId=").removeSuffix("}") }
+            .sortedByDescending { "SurfaceView" in it }
+            .take(6)
+        var best = 0
+        for (layer in layers) {
+            val output = shell.run(arrayOf("dumpsys", "SurfaceFlinger", "--latency", layer))
+            val now = System.nanoTime()
+            val count = output.lines().count { line ->
+                val shown = line.split('\t').getOrNull(1)?.toLongOrNull()
+                shown != null && shown <= now && shown > now - 1_000_000_000L
+            }
+            best = maxOf(best, count)
+        }
+        return if (best > 0) best else null
     }
 
     /** Picks the busiest layer that belongs to the game. */

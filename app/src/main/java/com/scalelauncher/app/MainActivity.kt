@@ -330,7 +330,7 @@ class MainActivity : Activity() {
             prefs.edit().putInt("panel", 10 + it * 2).apply()
             preview(10 + it * 2)
         }, full(8))
-        section("ABOUT", "ScaleLauncher 0.3\nAuthor: Bryan Fierro\nWorks offline. No root.")
+        section("ABOUT", "ScaleLauncher 0.3.1\nAuthor: Bryan Fierro\nWorks offline. No root.")
     }
 
     private fun slider(steps: Int, start: Int, changed: (Int) -> Unit) = SeekBar(this).apply {
@@ -475,7 +475,7 @@ class MainActivity : Activity() {
             "No extra changes.",
             "Battery saver off, cached apps closed.",
             "Performance, plus optimizes the game once (can take a few minutes).",
-            "Turns on phone battery saver until you return here."
+            "Phone battery saver while the game is in front. It may not turn on while charging."
         )
         val note = label(about[preset], 12f, muted)
         content.addView(choices(PRESETS, preset, 2) {
@@ -513,6 +513,7 @@ class MainActivity : Activity() {
         }
         if (preset == 2 && !prefs.getBoolean("compiled:$pkg", false)) commands += GameCommands.compile(pkg)
         if (preset == 3) commands += GameCommands.batterySaverOn
+        else if (preset == 0 && prefs.getBoolean("saverByUs", false)) commands += GameCommands.batterySaverOff
 
         if (Shell.service == null) {
             Shell.connect(false)
@@ -528,7 +529,14 @@ class MainActivity : Activity() {
         val started = System.currentTimeMillis()
         runShell(commands, pkg, { root.findViewWithTag<View>("launch")?.let { root.removeView(it) } }) {
             if (preset == 2) prefs.edit().putBoolean("compiled:$pkg", true).apply()
-            if (preset == 3) prefs.edit().putBoolean("saverByUs", true).apply()
+            if (preset == 3) {
+                prefs.edit().putBoolean("saverByUs", true).apply()
+                val saved = prefs
+                Foreground.restoreSaverAfter(pkg) { saved.edit().remove("saverByUs").apply() }
+            } else {
+                Foreground.stopWatching()
+                prefs.edit().remove("saverByUs").apply()
+            }
             val wait = (900 - (System.currentTimeMillis() - started)).coerceAtLeast(0)
             root.postDelayed({
                 val ready = if (meter) startMeter(pkg) else {
