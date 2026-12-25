@@ -2,47 +2,35 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
-
-val releaseKeystoreFile = System.getenv("KEYSTORE_FILE")
-val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD")
-val releaseKeyPassword = System.getenv("KEY_PASSWORD")
-val releaseKeyAlias = System.getenv("KEY_ALIAS")
-
 android {
     namespace = "com.scalelauncher.app"
     compileSdk = 35
-
     defaultConfig {
         applicationId = "com.scalelauncher.app"
         minSdk = 29
         targetSdk = 35
-        // Enable the official-build check only when a release key is supplied.
-        buildConfigField("boolean", "OFFICIAL_CHECK", (!releaseKeystoreFile.isNullOrBlank()).toString())
+        // The signature check is only switched on for builds signed with the release key.
+        buildConfigField("boolean", "OFFICIAL_CHECK", (!System.getenv("KEYSTORE_FILE").isNullOrEmpty()).toString())
         versionCode = 19
         versionName = "2.3.2"
     }
-
     signingConfigs {
-        if (!releaseKeystoreFile.isNullOrBlank()) {
-            create("release") {
-                storeFile = file(releaseKeystoreFile)
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
-                storeType = System.getenv("KEYSTORE_TYPE") ?: "PKCS12"
+        getByName("debug") {
+            // Uses your private release key when the cloud build provides one.
+            val own = System.getenv("KEYSTORE_FILE")
+            if (own.isNullOrEmpty()) {
+                storeFile = file("debug.keystore")
+            } else {
+                storeFile = file(own)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = "scalelauncher"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
             }
         }
     }
-
     buildTypes {
-        getByName("release") {
-            // Intentionally do not fall back to the debug signing key.
-            if (!releaseKeystoreFile.isNullOrBlank()) {
-                signingConfig = signingConfigs.getByName("release")
-            }
-        }
+        getByName("release") { signingConfig = signingConfigs.getByName("debug") }
     }
-
     lint { checkReleaseBuilds = false }
     buildFeatures {
         aidl = true
@@ -54,7 +42,6 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
-
 dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
