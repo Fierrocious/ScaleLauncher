@@ -1,3 +1,4 @@
+```yaml
 name: Build APK
 
 on:
@@ -11,6 +12,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+
     steps:
       - name: Check out source
         uses: actions/checkout@v5
@@ -28,50 +30,78 @@ jobs:
 
       - name: Validate and load release signing key
         env:
-          KEY: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEYSTORE_TYPE: ${{ secrets.KEYSTORE_TYPE }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          for name in KEY STORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::Required GitHub Actions secret is missing: corresponding signing value for ${name}."
-              exit 1
-            fi
-          done
-          KEYSTORE_PATH="$RUNNER_TEMP/scalelauncher-release.keystore"
-          printf '%s' "$KEY" | base64 --decode > "$KEYSTORE_PATH"
-          if [[ ! -s "$KEYSTORE_PATH" ]]; then
-            echo "::error::Decoded release keystore is empty. Check KEYSTORE_BASE64."
-            exit 1
-          fi
-          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > "$RUNNER_TEMP/keystore-check.txt"
-          if ! grep -q 'PrivateKeyEntry' "$RUNNER_TEMP/keystore-check.txt"; then
-            echo "::error::The configured alias does not contain a private signing key."
-            exit 1
-          fi
-          echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "KEYSTORE_TYPE=${KEYSTORE_TYPE:-PKCS12}" >> "$GITHUB_ENV"
-
-      - name: Build signed release APK
-        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_TYPE: PKCS12
+
         shell: bash
         run: |
           set -euo pipefail
+
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required signing secret: ${name}"
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="$RUNNER_TEMP/scalelauncher-release.keystore"
+
+          if ! printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"; then
+            echo "::error::Invalid Base64 keystore data."
+            exit 1
+          fi
+
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+
+          keytool -list \
+            -keystore "$KEYSTORE_PATH" \
+            -storetype "$KEYSTORE_TYPE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" \
+            > "$RUNNER_TEMP/keystore-check.txt"
+
+          if ! grep -q 'PrivateKeyEntry' "$RUNNER_TEMP/keystore-check.txt"; then
+            echo "::error::Alias does not contain a private signing key."
+            exit 1
+          fi
+
+          echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "KEYSTORE_TYPE=$KEYSTORE_TYPE" >> "$GITHUB_ENV"
+
+          echo "Release keystore validation successful."
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/scalelauncher-release.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_TYPE: PKCS12
+
+        shell: bash
+        run: |
+          set -euo pipefail
+
           gradle --no-daemon clean assembleRelease
 
       - name: Verify APK signature
         shell: bash
         run: |
           set -euo pipefail
+
           APK="app/build/outputs/apk/release/app-release.apk"
-          test -s "$APK"
+
+          if [[ ! -s "$APK" ]]; then
+            echo "::error::Release APK was not generated."
+            exit 1
+          fi
+
           apksigner verify --verbose --print-certs "$APK"
 
       - name: Upload signed APK
@@ -81,3 +111,4 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+```
