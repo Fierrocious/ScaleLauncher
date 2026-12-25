@@ -2,6 +2,8 @@ package com.scalelauncher.app
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Bitmap
+import android.graphics.RectF
 import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
@@ -12,9 +14,19 @@ class CrosshairView(context: Context) : View(context) {
     var shape = 1
     var color = Color.GREEN
     var thickness = 3f
+    var customBitmap: Bitmap? = null
 
     override fun onDraw(canvas: Canvas) {
         val c = width / 2f
+        customBitmap?.let { bitmap ->
+            val scale = minOf(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
+            val w = bitmap.width * scale
+            val h = bitmap.height * scale
+            val dst = RectF((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
+            paint.alpha = 255
+            canvas.drawBitmap(bitmap, null, dst, paint)
+            return
+        }
         val stroke = thickness * resources.displayMetrics.density / 2f
         val radius = c - stroke
         paint.color = color

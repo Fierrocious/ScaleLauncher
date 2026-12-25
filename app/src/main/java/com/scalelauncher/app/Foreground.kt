@@ -6,7 +6,9 @@ object Foreground {
     /** True or false when the system can tell which app is in front, otherwise null. */
     fun isInFront(shell: IShell, pkg: String): Boolean? {
         val result = shell.run(arrayOf("sh", "-c", "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'"))
-        return if ("ResumedActivity" in result) " $pkg/" in result else null
+        val resumedLines = result.lines().filter { "topResumedActivity" in it || "mResumedActivity" in it || "ResumedActivity" in it }
+        if (resumedLines.isEmpty()) return null
+        return resumedLines.any { line -> line.contains("$pkg/") || line.contains("$pkg ") }
     }
 
     @Volatile private var watch = 0

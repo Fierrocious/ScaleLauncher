@@ -98,7 +98,7 @@ class ShapeBox(
         paint.color = fill
         canvas.drawPath(path, paint)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.5f * density
+        paint.strokeWidth = 2.0f * density
         paint.color = line
         canvas.drawPath(path, paint)
     }

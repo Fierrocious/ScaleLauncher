@@ -18,10 +18,11 @@ object Backup {
     private val ranges = mapOf(
         "theme" to 0..2, "style" to 0..Style.all.lastIndex, "accent" to 0..OVERLAY_COLORS.size,
         "sort" to 0..2, "path" to 0..1, "panel" to 10..28, "meterOpacity" to 20..100,
-        "meterColor" to (0 until OVERLAY_COLORS.size), "crossColor" to (0 until OVERLAY_COLORS.size),
+        "meterColor" to (0 until OVERLAY_COLORS.size), "meterFont" to 0..3, "meterStyle" to 0..3,
+        "panelShape" to 0..3, "filterPreset" to 1..5, "crossColor" to (0 until OVERLAY_COLORS.size),
         "crossShape" to (0 until CROSSHAIR_SHAPES.size), "crossSize" to 12..64, "crossThick" to 1..8,
         "crossOpacity" to 20..80, "crossX" to -100..100, "crossY" to -100..100,
-        "bubbleSize" to 36..80, "shape" to (0..SHAPES.lastIndex), "assistantStyle" to (0..1), "motion" to (0..2), "launchFx" to (0..3), "bubbleOpacity" to 30..100
+        "bubbleSize" to 36..80, "shape" to (0..SHAPES.lastIndex), "assistantStyle" to (0..1), "motion" to (0..2), "launchFx" to (0..3), "bubbleOpacity" to 10..100, "tintOpacity" to 0..40
     )
 
     /** Returns the file name saved in Downloads. */
@@ -80,7 +81,6 @@ object Backup {
                     val value = entry.getInt("v")
                     val range = ranges[key] ?: when {
                         key.startsWith("preset:") -> 0..3
-                        key.startsWith("fps:") -> 0..120
                         key.startsWith("plays:") -> 0..Int.MAX_VALUE
                         key.endsWith("X") || key.endsWith("Y") -> -10000..10000
                         key.matches(packageName) && '.' in key -> 10..100

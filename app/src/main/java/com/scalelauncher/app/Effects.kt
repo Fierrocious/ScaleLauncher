@@ -9,6 +9,7 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.PixelFormat
 import android.graphics.Shader
 import android.graphics.SweepGradient
@@ -17,7 +18,7 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 
 val ANIMATION_LEVELS = listOf("Full", "Light", "Off")
-val LAUNCH_EFFECTS = listOf("Energy rings", "Warp lines", "Spin", "Fade")
+val LAUNCH_EFFECTS = listOf("Whirlpool", "Warp lines", "Spin", "Fade")
 
 object Motion {
     /** 0 full, 1 light (no looping effects), 2 off. */
@@ -66,7 +67,7 @@ abstract class LoopView(context: Context, private val period: Long, private val 
 }
 
 /** The middle button: a lightning bolt in an eight-sided tube with liquid flowing round it. */
-class CoreButton(context: Context, private val accent: Int, private val inner: Int, moving: Boolean) :
+class CoreButton(context: Context, private val accentColor: () -> Int, private val innerColor: () -> Int, moving: Boolean) :
     LoopView(context, 2400, moving) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tube = Path()
@@ -74,6 +75,8 @@ class CoreButton(context: Context, private val accent: Int, private val inner: I
     private val turn = Matrix()
 
     override fun onDraw(canvas: Canvas) {
+        val accent = accentColor()
+        val inner = innerColor()
         val c = width / 2f
         val unit = width / 100f
         fun octagon(radius: Float) {
@@ -130,7 +133,7 @@ class CoreButton(context: Context, private val accent: Int, private val inner: I
 }
 
 /** A glowing frame with a light that travels down the panel. */
-class GlowFrame(private val accent: Int, private val density: Float) : Drawable() {
+class GlowFrame(private val accent: Int, private val density: Float, private val shape: Int = 0) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var phase = 0f
         set(value) {
@@ -141,6 +144,16 @@ class GlowFrame(private val accent: Int, private val density: Float) : Drawable(
     override fun draw(canvas: Canvas) {
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
+        val outline = Path().apply {
+            when (shape) {
+                1, 3 -> addRoundRect(android.graphics.RectF(0f, 0f, w, h),
+                    (if (shape == 1) 12f else 24f) * density, (if (shape == 1) 12f else 24f) * density, Path.Direction.CW)
+                2 -> addRect(0f, 0f, w, h, Path.Direction.CW)
+                else -> { val cut = 18f * density; moveTo(cut, 0f); lineTo(w-cut, 0f); lineTo(w, cut); lineTo(w, h-cut); lineTo(w-cut, h); lineTo(cut, h); lineTo(0f, h-cut); lineTo(0f, cut); close() }
+            }
+        }
+        canvas.save()
+        canvas.clipPath(outline)
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(0f, 0f, w, h, Color.parseColor("#FF050507"),
             Look.mix(accent, Color.BLACK, 0.85f), Shader.TileMode.CLAMP)
@@ -167,8 +180,9 @@ class GlowFrame(private val accent: Int, private val density: Float) : Drawable(
         val y = (phase * 2 - 0.5f) * h
         paint.shader = LinearGradient(0f, y - h / 4, 0f, y + h / 4,
             intArrayOf(accent, Color.WHITE, accent), null, Shader.TileMode.CLAMP)
-        canvas.drawRect(density, density, w - density, h - density, paint)
+        canvas.drawPath(outline, paint)
         paint.shader = null
+        canvas.restore()
     }
 
     override fun setAlpha(alpha: Int) {}
@@ -246,7 +260,17 @@ class Burst(context: Context, private val accent: Int, private val kind: Int) : 
         paint.color = accent
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 3 * d
-        if (kind == 1) {
+        if (kind == 2) {
+            val bounds = RectF(cx - reach * t, cy - reach * t, cx + reach * t, cy + reach * t)
+            for (i in 0 until 5) {
+                canvas.save()
+                canvas.rotate(t * 720f + i * 72f, cx, cy)
+                paint.alpha = ((1f - t) * 220).toInt()
+                paint.strokeWidth = (2f + i * 0.5f) * d
+                canvas.drawArc(bounds, 20f, 235f, false, paint)
+                canvas.restore()
+            }
+        } else if (kind == 1) {
             for (i in 0 until 36) {
                 val angle = Math.toRadians(i * 10.0 + (i % 3) * 3)
                 val from = reach * ((t * 1.6f + (i % 5) * 0.12f) % 1f)
