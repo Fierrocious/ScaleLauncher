@@ -155,7 +155,6 @@ The repository includes a workflow at `.github/workflows/build.yml`.
 4. Run the workflow with **Run workflow**, or trigger it by pushing a commit.
 5. When the workflow completes, open the workflow run and download the `ScaleLauncher-apk` artifact.
 
-The workflow builds a release APK and uploads it as an artifact. To sign builds with your own release key, configure these repository secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (optionally `KEYSTORE_TYPE`, defaulting to `PKCS12`). The workflow validates the decoded keystore and alias and fails rather than silently producing a debug-signed release. For the generated key supplied separately with this project, use alias `scalelauncher`; its store and key passwords are the same. Never upload the keystore or password file to the repository. Do not commit a private keystore or password to the repository.
 
 ### Build locally
 
