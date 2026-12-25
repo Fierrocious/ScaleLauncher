@@ -1,36 +1,83 @@
 name: Build APK
-on: [push, workflow_dispatch]
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Load release key
+
+      - name: Validate and load release signing key
         env:
           KEY: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_TYPE: ${{ secrets.KEYSTORE_TYPE }}
+        shell: bash
         run: |
-          if [ -n "$KEY" ]; then
-            echo "$KEY" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          set -euo pipefail
+          for name in KEY STORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Required GitHub Actions secret is missing: corresponding signing value for ${name}."
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/scalelauncher-release.keystore"
+          printf '%s' "$KEY" | base64 --decode > "$KEYSTORE_PATH"
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::Decoded release keystore is empty. Check KEYSTORE_BASE64."
+            exit 1
           fi
-      - name: Build
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > "$RUNNER_TEMP/keystore-check.txt"
+          if ! grep -q 'PrivateKeyEntry' "$RUNNER_TEMP/keystore-check.txt"; then
+            echo "::error::The configured alias does not contain a private signing key."
+            exit 1
+          fi
+          echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "KEYSTORE_TYPE=${KEYSTORE_TYPE:-PKCS12}" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        shell: bash
         run: |
-          set -o pipefail
-          gradle assembleRelease 2>&1 | tee build.log
-      - name: Show errors
-        if: failure()
+          set -euo pipefail
+          gradle --no-daemon clean assembleRelease
+
+      - name: Verify APK signature
+        shell: bash
         run: |
-          grep -E -A3 '^e: |What went wrong|error:|ERROR:' build.log | head -n 10 | sed 's/^/::error::/'
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          apksigner verify --verbose --print-certs "$APK"
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
         with:
-          name: ScaleLauncher-apk
+          name: ScaleLauncher-2.3.2-release
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
