@@ -27,6 +27,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Build Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "build-tools;35.0.0"
+
       - name: Validate and load release signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -34,7 +43,6 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_TYPE: PKCS12
-
         shell: bash
         run: |
           set -euo pipefail
@@ -82,7 +90,6 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_TYPE: PKCS12
-
         shell: bash
         run: |
           set -euo pipefail
@@ -95,13 +102,21 @@ jobs:
           set -euo pipefail
 
           APK="app/build/outputs/apk/release/app-release.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
 
           if [[ ! -s "$APK" ]]; then
             echo "::error::Release APK was not generated."
             exit 1
           fi
 
-          apksigner verify --verbose --print-certs "$APK"
+          if [[ ! -x "$APKSIGNER" ]]; then
+            echo "::error::apksigner was not found."
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          echo "APK signature verification successful."
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
