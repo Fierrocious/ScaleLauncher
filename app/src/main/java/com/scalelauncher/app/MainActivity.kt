@@ -5,6 +5,8 @@
 package com.scalelauncher.app
 
 import android.app.Activity
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import android.app.ActivityManager
 import android.app.usage.UsageStatsManager
 import android.app.AppOpsManager
@@ -276,61 +278,33 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         page = column().apply { setPadding(16.dp(), 16.dp(), 16.dp(), 16.dp()) }
-        val tabs = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(12.dp(), 2.dp(), 12.dp(), 8.dp())
+        val pageScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+            addView(page)
         }
-        fun drawTabs() {
-            tabs.removeAllViews()
-            fun open(i: Int) {
-                tab = i
-                settingsPage = ""
-                drawTabs()
-                showPage()
+        root = FrameLayout(this).apply { fitsSystemWindows = false; setBackgroundColor(bg) }
+        val composeHost = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                ScaleLauncherComposeShell(
+                    content = pageScroll, selectedTab = tab, dark = dark,
+                    accent = cyan, surface = card, background = bg,
+                    foreground = ink, muted = muted,
+                    onTabSelected = { selected ->
+                        tab = selected
+                        settingsPage = ""
+                        showPage()
+                    }
+                )
             }
-            tabs.addView(button("Menu", tab == 0) { open(0) }, share())
-            val core = CoreButton(this, { cyan }, { card }, Motion.level(prefs) == 0 && prefs.getBoolean("glowUi", true))
-            core.tag = "coreLogo"
-            core.contentDescription = "Game Library"
-            pressable(core) { open(1) }
-            tabs.addView(core, 84.dp(), 84.dp())
-            tabs.addView(button("Settings", tab == 2) { open(2) }, share())
         }
-        drawTabs()
-        val body = column().apply {
-            val pageScroll = ScrollView(context).apply {
-                isVerticalScrollBarEnabled = true
-                scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
-                addView(page)
-            }
-            addView(pageScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(label("⌄  SCROLL TO EXPLORE", 10f, muted).apply { gravity = Gravity.CENTER; alpha = 0.75f }, full(0))
-            addView(tabs)
-        }
-        root = FrameLayout(this).apply {
-            fitsSystemWindows = false
-            setBackgroundColor(bg)
-            addView(body)
-        }
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            val statusBarResource = resources.getIdentifier("status_bar_height", "dimen", "android")
-            val statusBarHeight = if (statusBarResource > 0) resources.getDimensionPixelSize(statusBarResource) else 0
-            val systemTop = if (Build.VERSION.SDK_INT >= 30) {
-                insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-            } else {
-                @Suppress("DEPRECATION") insets.systemWindowInsetTop
-            }
-            val cutoutTop = if (Build.VERSION.SDK_INT >= 28) root.rootWindowInsets?.displayCutout?.safeInsetTop ?: 0 else 0
-            val topInset = maxOf(systemTop, statusBarHeight, cutoutTop)
-            page.setPadding(16.dp(), maxOf(16.dp(), topInset + 8.dp()), 16.dp(), 16.dp())
-            insets
-        }
+        root.addView(composeHost, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         setContentView(root)
-        root.requestApplyInsets()
+        showPage()
         applyImmersiveMode()
     }
 
-    @Suppress("DEPRECATION")
     private fun applyImmersiveMode() {
         window.decorView.systemUiVisibility = (
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or

@@ -2,14 +2,14 @@
 
 **An Android gaming launcher and floating gaming assistant.**
 
-[![Version](https://img.shields.io/badge/version-2.3.2-blue)](#release-information)
+[![Version](https://img.shields.io/badge/version-2.4.0-blue)](#release-information)
 [![Platform](https://img.shields.io/badge/platform-Android-green)](#requirements)
 [![Minimum SDK](https://img.shields.io/badge/Android-10%2B-brightgreen)](#requirements)
 [![Build](https://img.shields.io/badge/build-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](#building-from-source)
 
 ScaleLauncher brings your installed games and useful in-game controls together in one place. It includes a game library, a customizable floating assistant, an FPS monitor, display and audio controls, and Shizuku-powered tools.
 
-> **Current release: 2.3.2 — Screenshot Hotfix**
+> **Current development version: 2.4.0 — Compose UI Foundation**
 
 ---
 
@@ -201,7 +201,7 @@ Do not assume that public visibility of this repository grants permission to cop
 ## Credits
 
 - **Developer:** Jed Bryan Fierro
-- **Language:** Kotlin
+- **Language:** Kotlin\n- **UI:** Jetpack Compose and Material 3 (staged migration)\n- **Images:** Coil Compose
 - **Android integration:** Shizuku by the Shizuku project
 - **Build automation:** GitHub Actions
 
