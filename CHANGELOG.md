@@ -1,4 +1,11 @@
-# Changelog\n\n## 2.4.0 — Compose UI Foundation\n\n- Added a Jetpack Compose application shell using Material 3 navigation and surfaces.\n- Added a refreshed app header and consistent rounded Material surfaces.\n- Added Coil Compose image loading dependency for game artwork and remote/local images.\n- Preserved existing game discovery, Shizuku integration, settings, and feature pages through a staged AndroidView bridge.\n- Bumped version code to 20 and version name to 2.4.0.\n\n## 2.3.2 — Screenshot capture hotfix
+## 3.0.0 – Compose and Material 3 (not yet build-verified)
+- Main screens, dialogs, settings and the in-game panel rewritten in Jetpack Compose with Material 3.
+- Game Library uses a swipeable pager; app artwork loads through Coil.
+- New blur setting (Off, Light, Full; Android 12+) alongside the animation level.
+- Layout follows status bar, cutout, navigation and keyboard insets; side rail in landscape.
+- Adds AndroidX, Compose and Coil dependencies, so the APK is larger.
+
+## 2.3.2 — Screenshot capture hotfix
 - Fixed clean screenshot capture by synchronously detaching Scale Launcher overlay windows before running Android screencap, then restoring them after capture.
 
 # Changelog

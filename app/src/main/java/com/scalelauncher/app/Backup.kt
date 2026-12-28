@@ -22,7 +22,7 @@ object Backup {
         "panelShape" to 0..3, "filterPreset" to 1..5, "crossColor" to (0 until OVERLAY_COLORS.size),
         "crossShape" to (0 until CROSSHAIR_SHAPES.size), "crossSize" to 12..64, "crossThick" to 1..8,
         "crossOpacity" to 20..80, "crossX" to -100..100, "crossY" to -100..100,
-        "bubbleSize" to 36..80, "shape" to (0..SHAPES.lastIndex), "assistantStyle" to (0..1), "motion" to (0..2), "launchFx" to (0..3), "bubbleOpacity" to 10..100, "tintOpacity" to 0..40
+        "bubbleSize" to 36..80, "shape" to (0..SHAPES.lastIndex), "assistantStyle" to (0..1), "motion" to (0..2), "blur" to (0..2), "launchFx" to (0..3), "bubbleOpacity" to 10..100, "tintOpacity" to 0..40
     )
 
     /** Returns the file name saved in Downloads. */

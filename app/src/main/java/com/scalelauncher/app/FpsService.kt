@@ -1,8 +1,6 @@
 package com.scalelauncher.app
 
-import android.animation.ValueAnimator
 import android.app.Notification
-import android.media.AudioManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -11,7 +9,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.Color
@@ -19,24 +16,19 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
-import android.widget.ImageView
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.net.Uri
-import android.widget.SeekBar
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.LinearLayout
 import android.widget.FrameLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import android.view.animation.DecelerateInterpolator
 import kotlin.concurrent.thread
 
 /** In-game overlays: FPS panel, crosshair and the floating assistant. */
@@ -45,14 +37,15 @@ class FpsService : Service() {
     private var cross: CrosshairView? = null
     private var bubble: View? = null
     private var menu: View? = null
-    private var warning: TextView? = null
+    private var menuOwner: OverlayOwner? = null
+    private var panelState: PanelState? = null
+    // A panel that is still animating out.
+    private var closing: Pair<View, OverlayOwner>? = null
+    private lateinit var store: PrefStore
     private var brandToast: TextView? = null
     private var dimmerView: View? = null
     private var tintView: View? = null
     private var visualLayer: FrameLayout? = null
-    private var monitor: FpsMonitor? = null
-    private var sweep: ValueAnimator? = null
-    private var gauges: List<Gauge> = emptyList()
     private var cpuNow: Int? = null
     private var gpuNow: Int? = null
     private var tempNow: Float? = null
@@ -66,6 +59,11 @@ class FpsService : Service() {
     @Volatile private var generation = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        store = PrefStore(prefs)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") {
@@ -301,8 +299,7 @@ class FpsService : Service() {
                 prefs.edit().putBoolean("brightnessLockedByUs", false).apply()
                 toast("Brightness mode restored")
             }
-            closeMenu()
-            openMenu()
+            panelState?.let { it.refresh++ }
         }.onFailure { toast("Unable to change brightness mode on this device") }
     }
 
@@ -336,8 +333,11 @@ class FpsService : Service() {
         val accent = Floating.assistantColor(prefs)
         val view = View(this).apply {
             visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(accent)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Look.mix(accent, Color.BLACK, 0.45f), accent, Look.mix(accent, Color.BLACK, 0.45f))
+            ).apply {
+                setStroke(dp(1), Look.mix(accent, Color.WHITE, 0.5f))
                 cornerRadii = floatArrayOf(0f, 0f, 1f, 1f, 1f, 1f, 0f, 0f).map { it * dp(10) }.toFloatArray()
             }
             alpha = prefs.getInt("bubbleOpacity", 90).coerceIn(10, 100) / 100f
@@ -396,35 +396,34 @@ class FpsService : Service() {
     private val calm get() = Motion.level(prefs) == 2
 
     private fun closeMenu(animated: Boolean = false) {
+        if (!animated) finishClosing()
         val view = menu ?: return
+        val owner = menuOwner ?: return
         menu = null
-        monitor = null
-        sweep?.cancel()
-        sweep = null
-        gauges = emptyList()
-        warning = null
-        view.animate().cancel()
-        view.isClickable = false
-        if (animated && !calm) {
-            // Move the outgoing panel into the already non-touchable visual layer before
-            // animating it away. This keeps the close animation visible without leaving
-            // a touchable full-height WindowManager window over the game.
-            val layer = ensureVisualLayer()
-            runCatching { windows.removeView(view) }
-            if (layer != null) {
-                layer.addView(view, FrameLayout.LayoutParams(
-                    dp(300), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START
-                ))
-                view.animate()
-                    .translationX(-dp(320).toFloat())
-                    .alpha(0f)
-                    .scaleX(0.985f)
-                    .setDuration(240)
-                    .setInterpolator(DecelerateInterpolator())
-                    .withEndAction { runCatching { layer.removeView(view) } }
-                    .start()
+        menuOwner = null
+        val state = panelState
+        panelState = null
+        if (animated && !calm && state != null) {
+            finishClosing()
+            state.open = false
+            // Stop taking touches right away, so the game is usable during the animation.
+            (view.layoutParams as? WindowManager.LayoutParams)?.let {
+                it.flags = it.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                runCatching { windows.updateViewLayout(view, it) }
             }
-        } else runCatching { windows.removeView(view) }
+            closing = view to owner
+            main.postDelayed({ if (closing?.first === view) finishClosing() }, 260)
+        } else {
+            runCatching { windows.removeViewImmediate(view) }
+            owner.destroy()
+        }
+    }
+
+    private fun finishClosing() {
+        val (view, owner) = closing ?: return
+        closing = null
+        runCatching { windows.removeViewImmediate(view) }
+        owner.destroy()
     }
 
     private fun toggleMenu() {
@@ -433,419 +432,186 @@ class FpsService : Service() {
 
     private val accent get() = Floating.assistantColor(prefs)
 
-    private fun card(lit: Boolean) = Look.box(
-        prefs, resources.displayMetrics.density,
-        if (lit) Look.mix(accent, Color.BLACK, 0.6f) else Color.parseColor("#FF17171C"),
-        if (lit) accent else Look.mix(accent, Color.BLACK, 0.55f)
-    )
-
-    private fun words(value: String, size: Float, color: String = "#FFFFFF") = TextView(this).apply {
-        text = value
-        textSize = maxOf(size, 11f)
-        setTextColor(Color.parseColor(color))
-        includeFontPadding = true
-        gravity = Gravity.CENTER
-    }
-
-    /** A square button with an icon. [state] returns the small text and whether it is lit. */
-    private fun tile(icon: Int, name: String, state: () -> Pair<String, Boolean>, requiresShizuku: Boolean = false, action: () -> Unit): View {
-        val image = ImageView(this).apply { setImageResource(icon) }
-        val title = words(name, 12f)
-        val value = words("", 11f, "#E0E4EC")
-        val view = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(4), dp(6), dp(4), dp(5))
-            addView(image, dp(24), dp(24))
-            addView(title)
-            addView(value)
-        }
-        fun paint() {
-            val (label, lit) = state()
-            value.text = if (requiresShizuku && Shell.service == null) "Shizuku needed" else label
-            view.alpha = if (requiresShizuku && Shell.service == null) 0.38f else 1f
-            view.background = card(lit && (!requiresShizuku || Shell.service != null))
-        }
-        paint()
-        view.setOnClickListener {
-            if (requiresShizuku && Shell.service == null) { toast("Connect and authorize Shizuku to use this function"); return@setOnClickListener }
-            if (!calm) {
-                view.scaleX = 0.92f
-                view.scaleY = 0.92f
-                view.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
-            }
-            action()
-            paint()
-            // A short flash of light on the tile that was pressed.
-            if (!calm && prefs.getBoolean("burst", true)) {
-                val flash = Burst(this, Look.mix(accent, Color.WHITE, 0.5f), 0)
-                flash.layout(0, 0, view.width, view.height)
-                view.overlay.add(flash)
-                flash.play(350) { view.overlay.remove(flash) }
-            }
-        }
-        return view
-    }
-
     private fun openMenu() {
-        if (menu != null) closeMenu(false)
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+        closeMenu(false)
+        if (!Settings.canDrawOverlays(this)) return
+        val state = PanelState()
+        state.connected = Shell.service != null
+        state.cpu = cpuNow
+        state.gpu = gpuNow
+        state.temp = tempNow
+        state.ram = ramNow
+        val owner = OverlayOwner()
+        val target = pkg
+        val resolution = GameCommands.scalingSupported && Floating.isGame(this, target)
+        val view = owner.view(this) {
+            OverlayTheme(store) { GamePanel(store, state, target, resolution, actions) }
         }
-        column.addView(words("FLOATING ASSISTANT", 13f).apply {
-            setTextColor(accent)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            letterSpacing = 0.15f
-        })
-        val graph = FpsMonitor(this, accent)
-        column.addView(graph, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)).apply { topMargin = dp(8) })
-        val rings = listOf("CPU", "GPU", "BATTERY", "FREE RAM").map { Gauge(this, it, accent) }
-        val ringRow = LinearLayout(this)
-        rings.forEach { ringRow.addView(it, LinearLayout.LayoutParams(0, dp(70), 1f)) }
-        column.addView(ringRow)
-        val hot = words("Phone is hot. Lower the resolution or take a break.", 12f, "#FFD08A")
-        hot.visibility = View.GONE
-        column.addView(hot)
-        val bottomControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun controlCard(title: String, helper: String, bar: SeekBar): View {
-            bar.progressTintList = ColorStateList.valueOf(accent)
-            bar.thumbTintList = ColorStateList.valueOf(accent)
-            val cardView = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#FF222832"))
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Look.mix(accent, Color.WHITE, 0.15f))
-                }
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                addView(words(title, 12f, "#FFFFFF").apply { gravity = Gravity.START; typeface = Typeface.DEFAULT_BOLD })
-                addView(words(helper, 11f, "#E1E6EF").apply { gravity = Gravity.START })
-                addView(words("", 10f, "#AFCBDE").apply { gravity = Gravity.START; tag = "control-value" })
-                addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)))
-            }
-            bottomControls.addView(cardView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(7); leftMargin = dp(14); rightMargin = dp(14)
-            })
-            return cardView
+        view.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE) closeMenu(true)
+            false
         }
-        fun updateControlValue(bar: SeekBar, value: String) {
-            val cardView = bar.parent as? LinearLayout ?: return
-            cardView.findViewWithTag<TextView>("control-value")?.text = value
+        val screen = resources.displayMetrics.widthPixels
+        val place = params(
+            minOf(dp(320), (screen * 0.9f).toInt()), WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        ).apply { gravity = Gravity.START }
+        val blur = store.blur
+        if (Build.VERSION.SDK_INT >= 31 && blur > 0 && windows.isCrossWindowBlurEnabled) {
+            place.flags = place.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            place.blurBehindRadius = blurRadius(blur)
         }
-        val dimmer = SeekBar(this).apply {
-            max = 60
-            progress = prefs.getInt("screenDimmer", 0).coerceIn(0, 60)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    prefs.edit().putInt("screenDimmer", progress).apply()
-                    seekBar?.let { updateControlValue(it, "$progress%") }
-                    applyDimmer(progress)
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
+        runCatching { windows.addView(view, place) }.onSuccess {
+            menu = view
+            menuOwner = owner
+            panelState = state
+        }.onFailure {
+            owner.destroy()
+            toast("Could not open the panel")
         }
-        controlCard("SCREEN DIMMER  ·  EXTRA DIM", "Lower the display beyond its normal minimum", dimmer)
-        updateControlValue(dimmer, "${dimmer.progress}%")
+    }
 
-        val tintStrength = SeekBar(this).apply {
-            max = 40
-            progress = prefs.getInt("tintOpacity", 14).coerceIn(0, 40)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) prefs.edit().putInt("tintOpacity", progress).apply()
-                    seekBar?.let { updateControlValue(it, "$progress%") }
-                    applyTint(prefs.getBoolean("eyeTint:$pkg", false))
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        controlCard("COLOR FILTER INTENSITY", "Adjust transparency from 0% to 40%", tintStrength)
-        updateControlValue(tintStrength, "${tintStrength.progress}%")
+    private val actions = object : PanelActions {
+        private fun flag(key: String) = prefs.getBoolean("$key:$pkg", false)
+        private fun flip(key: String) = prefs.edit().putBoolean("$key:$pkg", !flag(key)).apply()
 
-        val audio = getSystemService(AudioManager::class.java)
-        val volume = SeekBar(this).apply {
-            max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            progress = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    seekBar?.let { updateControlValue(it, "${progress * 100 / it.max.coerceAtLeast(1)}%") }
-                    if (fromUser) runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0) }
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        controlCard("MEDIA VOLUME", "Adjust game and media audio", volume)
-        updateControlValue(volume, "${volume.progress * 100 / volume.max.coerceAtLeast(1)}%")
-
-        val brightness = SeekBar(this).apply {
-            max = 255
-            progress = runCatching { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) }.getOrDefault(128).coerceIn(1, 255)
-            isEnabled = Settings.System.canWrite(this@FpsService)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    seekBar?.let { updateControlValue(it, "${progress * 100 / 255}%") }
-                    if (!fromUser || !Settings.System.canWrite(this@FpsService)) return
-                    runCatching {
-                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, progress.coerceAtLeast(1))
-                    }
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        val brightnessCard = controlCard(
-            if (Settings.System.canWrite(this)) "SCREEN BRIGHTNESS" else "SCREEN BRIGHTNESS · PERMISSION NEEDED",
-            if (Settings.System.canWrite(this)) "Adjust display brightness" else "Tap this card after enabling Modify system settings",
-            brightness
-        )
-        updateControlValue(brightness, "${brightness.progress * 100 / 255}%")
-        brightnessCard.setOnClickListener {
-            if (!Settings.System.canWrite(this)) runCatching {
-                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        }
-        // Keep both controls synchronized with hardware keys and Android's system brightness changes.
-        val syncControls = object : Runnable {
-            override fun run() {
-                if (menu == null) return
-                val actualVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                if (!volume.isPressed && volume.progress != actualVolume) volume.progress = actualVolume
-                updateControlValue(volume, "${actualVolume * 100 / volume.max.coerceAtLeast(1)}%")
-                if (Settings.System.canWrite(this@FpsService)) {
-                    val actualBrightness = runCatching { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) }.getOrDefault(128).coerceIn(1, 255)
-                    if (!brightness.isPressed && brightness.progress != actualBrightness) brightness.progress = actualBrightness
-                    updateControlValue(brightness, "${actualBrightness * 100 / 255}%")
-                }
-                main.postDelayed(this, 500)
-            }
-        }
-        main.postDelayed(syncControls, 500)
-
-        val tiles = mutableListOf<View>()
-        fun flag(key: String) = prefs.getBoolean("$key:$pkg", false)
-        fun onOff(on: Boolean) = (if (on) "On" else "Off") to on
-        fun flip(key: String) = prefs.edit().putBoolean("$key:$pkg", !flag(key)).apply()
-
-        tiles += tile(R.drawable.tile_meter, "FPS meter", { onOff(flag("meter")) }) {
+        override fun toggleMeter() {
             flip("meter")
             if (flag("meter")) showPanel() else {
-                panel?.let { windows.removeView(it) }
+                panel?.let { runCatching { windows.removeView(it) } }
                 panel = null
             }
         }
-        tiles += tile(R.drawable.tile_gauge, "Meter info", {
-            (if (Floating.detailed(prefs)) "Detailed" else "FPS only") to Floating.detailed(prefs)
-        }) {
+
+        override fun toggleDetails() {
             val on = !Floating.detailed(prefs)
             prefs.edit().putBoolean("showCpu", on).putBoolean("showGpu", on).putBoolean("showTemp", on).apply()
         }
-        tiles += tile(R.drawable.tile_gauge, "Auto-brightness", {
-            val automatic = runCatching { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC }.getOrDefault(false)
-            (if (automatic) "Auto" else "Locked") to !automatic
-        }) { toggleAutoBrightness() }
-        val filterNames = listOf("Warm", "Cool", "Sepia", "Green", "Violet")
-        val filterTile = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(4), dp(6), dp(4), dp(5))
-            val icon = ImageView(this@FpsService).apply { setImageResource(R.drawable.tile_theme) }
-            addView(icon, dp(22), dp(22))
-            addView(words("Color filter", 12f, "#FFFFFF"))
-            val controls = LinearLayout(this@FpsService).apply { gravity = Gravity.CENTER_VERTICAL }
-            val value = words("", 11f, "#E8EDF5")
-            val filterTileView = this
-            fun refresh() {
-                val on = prefs.getBoolean("eyeTint:$pkg", false)
-                val preset = prefs.getInt("filterPreset", 1).coerceIn(1, 5)
-                value.text = if (on) filterNames[preset - 1] else "Off"
-                filterTileView.background = card(on)
-            }
-            fun move(step: Int) {
-                val current = prefs.getInt("filterPreset", 1).coerceIn(1, 5)
-                val nextPreset = (current - 1 + step + filterNames.size) % filterNames.size + 1
-                prefs.edit().putInt("filterPreset", nextPreset).putBoolean("eyeTint:$pkg", true).apply()
-                applyTint(true)
-                refresh()
-            }
-            controls.addView(words("‹", 18f, "#FFFFFF").apply { setPadding(dp(6), 0, dp(6), 0); setOnClickListener { move(-1) } })
-            controls.addView(value, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            controls.addView(words("›", 18f, "#FFFFFF").apply { setPadding(dp(6), 0, dp(6), 0); setOnClickListener { move(1) } })
-            addView(controls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(26)))
-            setOnClickListener {
-                val on = !prefs.getBoolean("eyeTint:$pkg", false)
-                prefs.edit().putBoolean("eyeTint:$pkg", on).apply()
-                applyTint(on)
-                refresh()
-            }
-            refresh()
-        }
-        tiles += filterTile
-        tiles += tile(R.drawable.tile_cross, "Crosshair", { onOff(flag("cross")) }) {
+
+        override fun toggleAutoBrightness() = this@FpsService.toggleAutoBrightness()
+
+        override fun toggleCrosshair() {
             flip("cross")
             if (flag("cross")) showCrosshair() else {
                 cross?.let { visualLayer?.removeView(it) }
                 cross = null
             }
         }
-        if (GameCommands.scalingSupported && Floating.isGame(this, pkg)) {
-            val shown = words("", 16f)
-            fun showPercent() {
-                shown.text = "Resolution ${prefs.getInt(pkg, 100)}%"
+
+        override fun toggleFilter() {
+            val on = !flag("eyeTint")
+            flip("eyeTint")
+            applyTint(on)
+        }
+
+        override fun moveFilter(step: Int) {
+            val current = prefs.getInt("filterPreset", 1).coerceIn(1, 5)
+            val next = (current - 1 + step + 5) % 5 + 1
+            prefs.edit().putInt("filterPreset", next).putBoolean("eyeTint:$pkg", true).apply()
+            applyTint(true)
+        }
+
+        override fun setDimmer(value: Int) {
+            prefs.edit().putInt("screenDimmer", value).apply()
+            applyDimmer(value)
+        }
+
+        override fun setTint(value: Int) {
+            prefs.edit().putInt("tintOpacity", value).apply()
+            applyTint(flag("eyeTint"))
+        }
+
+        override fun changeResolution(change: Int) {
+            val next = (prefs.getInt(pkg, 100) + change).coerceIn(GameCommands.minPercent, 100)
+            prefs.edit().putInt(pkg, next).apply()
+        }
+
+        override fun applyResolution() = restartGame()
+
+        override fun screenshot() = takeScreenshot()
+
+        override fun forceStop() {
+            val state = panelState ?: return
+            if (Shell.service == null) {
+                toast("Connect and authorize Shizuku to use this function")
+                return
             }
-            fun arrow(symbol: String, change: Int) = words(symbol, 18f).apply {
-                background = card(false)
-                isEnabled = Shell.service != null
-                alpha = if (Shell.service != null) 1f else 0.38f
-                setOnClickListener {
-                    val next = (prefs.getInt(pkg, 100) + change).coerceIn(GameCommands.minPercent, 100)
-                    prefs.edit().putInt(pkg, next).apply()
-                    showPercent()
+            if (!state.armed) state.armed = true else {
+                val target = pkg
+                shellWork("Game stopped") {
+                    it.run(arrayOf("am", "force-stop", target))
+                    main.post { stopSelf() }
                 }
             }
-            showPercent()
-            val stepper = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(arrow("◀", -5), dp(56), dp(44))
-                addView(shown, LinearLayout.LayoutParams(0, dp(44), 1f))
-                addView(arrow("▶", 5), dp(56), dp(44))
-            }
-            column.addView(stepper)
-            column.addView(words("Press Apply to use it. The game will restart.", 10f, "#C9C9D2"))
-            column.addView(tile(R.drawable.tile_restart, "Apply resolution", { "Restart game to apply" to false }, requiresShizuku = true) { restartGame() },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)).apply { topMargin = dp(6) })
-
         }
-        tiles += tile(R.drawable.tile_screenshot, "Screenshot", { "Capture clean game screen" to false }, requiresShizuku = true) {
-            val shell = Shell.service ?: run { toast("Shizuku is not connected"); return@tile }
-            closeMenu(false)
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val path = "/sdcard/Download/GameScreenshots/ScaleLauncher_$stamp.png"
 
-            // GONE only hides a View's contents; it does not guarantee that SurfaceFlinger
-            // has removed the separate TYPE_APPLICATION_OVERLAY surface before screencap.
-            // Detach our overlay windows synchronously, capture the game, then reattach them.
-            val detached = mutableListOf<Triple<View, WindowManager.LayoutParams, Int>>()
-            listOf(visualLayer, panel, bubble).asReversed().forEach { view ->
-                if (view != null && view.isAttachedToWindow) {
-                    val layout = view.layoutParams as? WindowManager.LayoutParams
-                    if (layout != null) {
-                        val visibility = view.visibility
-                        runCatching { windows.removeViewImmediate(view) }.onSuccess {
-                            detached += Triple(view, layout, visibility)
-                        }
-                    }
-                }
-            }
-
-            main.postDelayed({
-                thread {
-                    val result = runCatching {
-                        shell.run(arrayOf("sh", "-c", "mkdir -p /sdcard/Download/GameScreenshots && screencap -p '$path' && test -s '$path' && echo SCREENSHOT_OK"))
-                    }
-                    main.post {
-                        // Restore in original back-to-front order even if capture failed.
-                        detached.asReversed().forEach { (view, layout, visibility) ->
-                            runCatching {
-                                if (!view.isAttachedToWindow) windows.addView(view, layout)
-                                view.visibility = visibility
-                            }
-                        }
-                        if (result.getOrNull()?.contains("SCREENSHOT_OK") == true) {
-                            toast("✓ Clean screenshot saved · Downloads/GameScreenshots")
-                        } else toast("Screenshot failed. Check Shizuku permission and storage access.")
-                    }
-                }
-            }, 350L)
-        }
-        var armed = false
-        tiles += tile(R.drawable.tile_stop, "Force stop", { (if (armed) "Tap again" else "Close game") to armed }, requiresShizuku = true) {
-            if (!armed) armed = true else shellWork("Game stopped") {
-                it.run(arrayOf("am", "force-stop", pkg))
-                main.post { stopSelf() }
-            }
-        }
-        tiles += tile(R.drawable.tile_off, "Turn off", { "Assistant" to false }) {
+        override fun turnOff() {
             prefs.edit().putBoolean("float:$pkg", false).apply()
             main.post { rebuild() }
         }
-        tiles += tile(R.drawable.tile_bolt, "Close", { "Panel" to false }) { closeMenu(true) }
 
-        tiles.chunked(3).forEachIndexed { index, chunk ->
-            val row = LinearLayout(this)
-            chunk.forEach { view ->
-                val tileHeight = dp((68f * resources.configuration.fontScale.coerceIn(1f, 1.6f)).toInt())
-                row.addView(view, LinearLayout.LayoutParams(0, tileHeight, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-            }
-            repeat(3 - chunk.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
-            column.addView(row)
-            if (!calm) {
-                row.alpha = 0f
-                row.translationX = -dp(40).toFloat()
-                row.animate().alpha(1f).translationX(0f).setStartDelay(90L + index * 50L).setDuration(200).start()
+        override fun openWriteSettings() {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
 
-        // Compact utility controls live at the bottom of the panel, below the feature tiles.
-        if (bottomControls.childCount > 0) {
-            column.addView(words("QUICK DISPLAY & AUDIO", 11f, "#FFFFFF").apply {
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(4), dp(12), dp(4), dp(3))
-            })
-            column.addView(bottomControls, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        override fun close() = closeMenu(true)
+    }
+
+    private fun takeScreenshot() {
+        val shell = Shell.service ?: run { toast("Shizuku is not connected"); return }
+        closeMenu(false)
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val path = "/sdcard/Download/GameScreenshots/ScaleLauncher_$stamp.png"
+
+        // GONE only hides a View's contents; it does not guarantee that SurfaceFlinger
+        // has removed the separate TYPE_APPLICATION_OVERLAY surface before screencap.
+        // Detach our overlay windows synchronously, capture the game, then reattach them.
+        val detached = mutableListOf<Triple<View, WindowManager.LayoutParams, Int>>()
+        listOf(visualLayer, panel, bubble).asReversed().forEach { view ->
+            if (view != null && view.isAttachedToWindow) {
+                val layout = view.layoutParams as? WindowManager.LayoutParams
+                if (layout != null) {
+                    val visibility = view.visibility
+                    runCatching { windows.removeViewImmediate(view) }.onSuccess {
+                        detached += Triple(view, layout, visibility)
+                    }
+                }
+            }
         }
 
-        // Always fully solid, whatever the opacity of the round button.
-        val frame: android.graphics.drawable.Drawable = if (prefs.getBoolean("glowUi", true))
-            GlowFrame(accent, resources.displayMetrics.density, prefs.getInt("panelShape", 0)) else card(false)
-        val scroll = ScrollView(this).apply {
-            background = frame
-            addView(column)
-            setOnTouchListener { _, event ->
-                if (event.action == MotionEvent.ACTION_OUTSIDE) closeMenu(true)
-                false
+        main.postDelayed({
+            thread {
+                val result = runCatching {
+                    shell.run(arrayOf("sh", "-c", "mkdir -p /sdcard/Download/GameScreenshots && screencap -p '$path' && test -s '$path' && echo SCREENSHOT_OK"))
+                }
+                main.post {
+                    // Restore in original back-to-front order even if capture failed.
+                    detached.asReversed().forEach { (view, layout, visibility) ->
+                        runCatching {
+                            if (!view.isAttachedToWindow) windows.addView(view, layout)
+                            view.visibility = visibility
+                        }
+                    }
+                    if (result.getOrNull()?.contains("SCREENSHOT_OK") == true) {
+                        toast("✓ Clean screenshot saved · Downloads/GameScreenshots")
+                    } else toast("Screenshot failed. Check Shizuku permission and storage access.")
+                }
             }
-        }
-        val place = params(
-            dp(300), WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-        ).apply { gravity = Gravity.START }
-        windows.addView(scroll, place)
-        menu = scroll
-        monitor = graph
-        if (Motion.level(prefs) == 0 && prefs.getBoolean("glowUi", true) && frame is GlowFrame) {
-            sweep = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 3200
-                repeatCount = ValueAnimator.INFINITE
-                addUpdateListener { frame.phase = it.animatedValue as Float }
-                start()
-            }
-        }
-        gauges = rings
-        warning = hot
-        showReadings()
-        if (!calm) {
-            scroll.translationX = -dp(300).toFloat()
-            scroll.alpha = 0.92f
-            scroll.scaleX = 0.985f
-            scroll.animate().translationX(0f).alpha(1f).scaleX(1f)
-                .setDuration(260).setInterpolator(DecelerateInterpolator()).start()
-        }
+        }, 350L)
     }
 
     private fun showReadings() {
-        if (gauges.size < 4) return
-        gauges[0].set(cpuNow?.let { "$it%" } ?: "n/a", (cpuNow ?: 0) / 100f)
-        gauges[1].set(gpuNow?.let { "$it%" } ?: "n/a", (gpuNow ?: 0) / 100f)
-        gauges[2].set(tempNow?.let { "$it°C" } ?: "n/a", (tempNow ?: 0f) / 50f)
-        gauges[3].set("${ramNow}MB", ramNow / 4096f)
-        warning?.visibility = if ((tempNow ?: 0f) >= 43f) View.VISIBLE else View.GONE
+        val state = panelState ?: return
+        state.connected = Shell.service != null
+        state.cpu = cpuNow
+        state.gpu = gpuNow
+        state.temp = tempNow
+        state.ram = ramNow
     }
 
     /** Runs a Shizuku command off the main thread and says how it went. */
@@ -923,7 +689,7 @@ class FpsService : Service() {
                         }
                     }
                     var value: Int? = null
-                    if (shell != null && inFront != false && (panel != null || monitor != null)) {
+                    if (shell != null && inFront != false && (panel != null || menu != null)) {
                         if (tick % 12 == 0 || layers.isEmpty() && tick % 4 == 0) layers = findLayers(shell, target)
                         value = frameTimes(shell, layers)
                         if (value == null) {
@@ -969,7 +735,7 @@ class FpsService : Service() {
                         visualLayer?.visibility = visibility
                         if (front != true) closeMenu()
                         showReadings()
-                        if (step % 2 == 0) monitor?.add(value)
+                        if (step % 2 == 0) panelState?.add(value)
                         panel?.let {
                             it.visibility = visibility
                             OverlayLook.meter(it, prefs, value, text)
@@ -1029,10 +795,9 @@ class FpsService : Service() {
 
     private fun removeViews() {
         closeMenu()
-        listOf(panel, bubble, menu, visualLayer).forEach { view ->
+        listOf(panel, bubble, visualLayer).forEach { view ->
             view?.let { runCatching { windows.removeView(it) } }
         }
-        sweep?.cancel()
         panel = null
         cross = null
         bubble = null
@@ -1040,7 +805,6 @@ class FpsService : Service() {
         dimmerView = null
         tintView = null
         visualLayer = null
-        menu = null
     }
 
     override fun onDestroy() {
@@ -1054,6 +818,7 @@ class FpsService : Service() {
             prefs.edit().putBoolean("brightnessLockedByUs", false).apply()
         }
         removeViews()
+        store.dispose()
         val shell = Shell.service
         if (shell != null) thread {
             runCatching { shell.run(arrayOf("dumpsys", "SurfaceFlinger", "--timestats", "-disable")) }
