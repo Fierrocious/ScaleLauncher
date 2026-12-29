@@ -55,6 +55,9 @@ dependencies {
     implementation("androidx.compose.runtime:runtime")
     implementation("androidx.activity:activity-compose:1.10.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    // Coil 2.x for Artwork.kt (coil.*, Fetcher, Options, Compose image loading)
+    implementation("io.coil-kt:coil:2.7.0")
+    implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     // TLS 1.3 key export for Wireless Debugging pairing (Apache 2.0).
