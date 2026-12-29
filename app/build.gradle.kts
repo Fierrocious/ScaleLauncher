@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
     namespace = "com.scalelauncher.app"
@@ -12,8 +11,8 @@ android {
         targetSdk = 35
         // The signature check is only switched on for builds signed with the release key.
         buildConfigField("boolean", "OFFICIAL_CHECK", (!System.getenv("KEYSTORE_FILE").isNullOrEmpty()).toString())
-        versionCode = 30
-        versionName = "3.0.0"
+        versionCode = 20
+        versionName = "2.4.0"
     }
     signingConfigs {
         getByName("debug") {
@@ -36,7 +35,6 @@ android {
     buildFeatures {
         aidl = true
         buildConfig = true
-        compose = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -45,20 +43,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
-    implementation(composeBom)
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.animation:animation")
-    implementation("androidx.compose.ui:ui-util")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
-    implementation("androidx.savedstate:savedstate-ktx:1.2.1")
-    implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // TLS 1.3 key export for Wireless Debugging pairing (Apache 2.0).
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    testImplementation("junit:junit:4.13.2")
 }

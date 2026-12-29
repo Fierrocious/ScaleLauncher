@@ -3,6 +3,12 @@
 
 # Changelog
 
+## 2.4.0 (not yet tested on a device)
+- Built-in Wireless Debugging (ADB) pairing and connection; Shizuku stays as fallback.
+- Game boost: per-game tweak profiles, automatic game detection, snapshot and restore, Restore All.
+- Game panel: live tweak sections, right-edge option, panel opacity.
+- Quick Settings tile and boot-time restore.
+
 ## 2.1.0 – Official release candidate
 - Consolidated full-screen dimmer, tint, and crosshair visuals into one pass-through overlay window capped below Android's obscuring-opacity threshold to restore game touch input.
 - Made overlay windows explicitly non-modal where appropriate so touches outside the sidebar/panel can reach the game.
@@ -89,13 +95,3 @@ First version.
 - Internet ping bands: green 0–90 ms, yellow 91–198 ms, red 199+ ms. Download, upload, and jitter retain neutral accent coloring. FPS-meter ping uses the same thresholds.
 - Increased standard tile outline thickness.
 - Ping monitor now probes asynchronously about every three seconds; network latency cannot be measured at FPS frame cadence without excessive network activity.
-
-## 3.0.0 – Compose redesign (not yet build-tested)
-- Main app rebuilt with Jetpack Compose and Material 3; artwork loaded with Coil.
-- New bottom navigation, dashboard, swipeable game library, settings pages and dialogs.
-- Floating assistant panel rebuilt in Compose.
-- System bars stay visible and the layout respects cutouts and the gesture area (replaces immersive mode).
-- New blur setting (Full / Light / Off).
-- Removed app theme, design, shape, accent and icon color options. FPS meter, crosshair and assistant colors remain.
-- Removed the liquid glow and glow burst switches together with those effects.
-- New app logo.
